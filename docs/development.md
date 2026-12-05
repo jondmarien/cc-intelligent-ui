@@ -29,6 +29,8 @@ claude plugin validate .
 
 `tests/windows.test.ts` checks the Windows paths, the stage of a compile and the commands on any OS: every function there is pure, so Windows needs no Windows box to test. `.github/workflows/windows.yml` runs that file (and gates on it) on a Windows runner, plus the validator, the footprint gate, the installer under Windows PowerShell 5.1 and pwsh 7, the layout test with real Typst, and the Git for Windows shell suites.
 
+`tests/stage-win-test.sh` and `tests/cache-sh-test.sh` need a POSIX disk (`C:` as an ordinary folder name) and skip on Windows; `tests/install-ps-test.sh` needs `sh` to be the host shell, so it skips under Git for Windows too.
+
 The plugin's older suite simulates a macOS session (a mocked `sh` that prints `/tmp/...` and `Darwin`, `HOME=/h`), so about 300 of its cases need that host: on Windows `setUp` correctly takes the Windows path and they cannot pass there. They gate on macOS and Linux, and on a Windows box where Git for Windows is not installed the mod has no `sh` either.
 
 `.claude-plugin/types/` is not in git. `tsconfig.json` extends the one in it, so run Claude Code with the folder once before `tsc`.

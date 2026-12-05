@@ -126,14 +126,3 @@ jobs:
       - name: Installer (pwsh 7, sandbox)
         shell: pwsh
         run: sh ./tests/install-ps-test.sh
-
-      # The mod's shell tests run under Git for Windows sh where they do not
-      # need a POSIX disk: the cache sweep (CACHE_SH) is one. The root and the
-      # fill root stage a `C:`-shaped tree, which a Windows disk cannot hold.
-      - name: The cache sweep (Git for Windows sh)
-        shell: pwsh
-        run: |
-          $sh = 'C:\Program Files\Git\bin\sh.exe'
-          if (-not (Test-Path $sh)) { Write-Host 'no Git for Windows sh: skipped'; exit 0 }
-          & $sh tests/cache-sh-test.sh
-          if ($LASTEXITCODE -ne 0) { exit 1 }

@@ -19,10 +19,16 @@ bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 env_ts=$here/hooks/lib/env.ts
 if command -v cygpath > /dev/null 2>&1; then env_ts=$(cygpath -w "$env_ts"); fi
 cache_sh=$(perl -ne 'if (/^export const CACHE_SH = `(.*)`$/) { $_ = $1; s/(?<!\\)\$\{DESIGNS_KEPT_DAYS\}/30/g; s/\\\$/\$/g; s/\\\\/\\/g; print }' "$env_ts" 2> /dev/null)
-if [ -z "$cache_sh" ] && [ -z "$(command -v dash)" ]; then
-  echo "cache-sh-test: skipped (perl cannot read env.ts here, and this host has no POSIX sh)"
-  exit 0
-fi
+# CACHE_SH is the macOS and Linux cache script, run by a POSIX sh: on Windows
+# the mod makes its cache with $.fs instead (hooks/lib/env.ts cacheWin), so
+# there is nothing of CACHE_SH to test here. perl under Git for Windows also
+# cannot read a file by its POSIX path.
+case $(uname -s 2> /dev/null) in
+  MINGW* | MSYS* | CYGWIN* | Windows*)
+    echo "cache-sh-test: skipped on Windows (CACHE_SH is the macOS and Linux script; Windows uses cacheWin)"
+    exit 0
+    ;;
+esac
 [ -n "$cache_sh" ] && ok || bad "CACHE_SH: not found in env.ts"
 uid=$(id -u)
 shells=
