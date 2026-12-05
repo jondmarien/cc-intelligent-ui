@@ -104,18 +104,21 @@ async function removeTreeWin($: EngineInterface, dir: string) {
 export function setUp($: EngineInterface): Promise<Env> {
   S.envLoading ??= (async () => {
     await registerCommand($)
-    // The platform first (the engine's own name: `win32` on Windows, where
-    // there may be no sh to run `uname`). Elsewhere the OS comes from the
-    // cache script's `uname -s`, as before.
-    const info = await platform($).catch(() => null)
-    const isWindows = isWindowsOs(osOf({ platform: info?.platform }))
-    const made = isWindows ? null : await exec($, ['sh', '-c', CACHE_SH]).catch(() => null)
+    // The cache script's `uname -s` names the OS, as on macOS and Linux. On
+    // Windows `sh` is Git for Windows' (MINGW64_NT…), which `osOf` reads as
+    // Windows, and with no `sh` at all the engine's own platform names it
+    // (`win32`): both give the Windows folder, never an MSYS `/tmp` path.
+    const made = await exec($, ['sh', '-c', CACHE_SH]).catch(() => null)
     const [made1 = '', uname = '', made3 = '', refused = ''] = (made?.stdout ?? '').split('\n')
-    const hostOs = isWindows ? 'Windows' : osOf({ uname })
+    const info = await platform($).catch(() => null)
+    const hostOs = osOf({ uname }) || osOf({ platform: info?.platform })
+    const isWindows = isWindowsOs(hostOs)
     let cache = made1.trim()
     let designs = made3.trim()
     let refusedCache = cache ? '' : refused.trim() ? `the cache folder ${refused.trim()} is a link, not a folder, or not yours` : 'the cache folder could not be made'
     if (isWindows) {
+      // A cache folder that `sh` made is an MSYS path Typst can not read: the
+      // Windows one is made here, with $.fs (and swept).
       const win = await cacheWin($)
       cache = win.cache
       designs = win.designs

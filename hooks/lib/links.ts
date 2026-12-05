@@ -1,6 +1,7 @@
 // The links, file paths and commands of an answer (pure), for the rows under
 // its picture: a picture has no URL text, so the terminal can not click it.
 import { blocksOf, FENCE } from './markdown'
+import { slashesOf } from './win'
 
 export type LinkItem =
   | { kind: 'web'; label: string; href: string }
@@ -39,8 +40,18 @@ export const EXTS = new Set(
     'xml csv tsv lock log typ tex bib png jpg jpeg gif svg webp pdf ipynb gradle proto graphql dart zig nim tf hcl patch diff').split(' '),
 )
 
+// A Windows path with backslashes (`C:\\src\\a.ts`, `..\\a.ts`), as an
+// answer on Windows writes one: its folders are the same segments, joined by
+// `\\`. A UNC path (`\\\\server\\share\\a.ts`) counts too. Null for
+// anything else, so a POSIX path (and a text with no path) is read as before.
+const WIN_FILE = /^((?:[A-Za-z]:|\\\\)?[^\\/:*?"<>|\r\n\t]*(?:\\[^\\/:*?"<>|\r\n\t]+)+\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?::(\d+))?)?$/
+
 // A path and its label (the path with its `:line:col`), or null.
 export function fileOf(token: string, bare = false): { path: string; label: string } | null {
+  const win = WIN_FILE.exec(token)
+  // The path with forward slashes: every call that reads it (fs, the opener,
+  // Typst) takes those on Windows too, and a POSIX path is unchanged.
+  if (win && !token.includes('://')) return { path: slashesOf(win[1]!), label: token }
   const m = FILE.exec(token)
   if (!m || token.includes('://')) return null
   const path = m[1]!

@@ -9,6 +9,7 @@ import {
 } from '../hooks/lib/win'
 import { clipImagePaths, claudeTmpOf, claudeTmpWin } from '../hooks/lib/images'
 import { openArgv, detachedArgv, detachedWin } from '../hooks/lib/open'
+import { fileOf } from '../hooks/lib/links'
 import { S, type Env } from '../hooks/lib/state'
 import { DEFAULT_METRICS } from '../hooks/lib/state'
 import { hintText } from '../hooks/lib/clipboard'
@@ -386,4 +387,22 @@ test('a folder\'s files, and the claude- folders: only files, only folders', () 
   const entries = [{ name: 'a.typ', kind: 'file' }, { name: 'packages', kind: 'dir' }, { name: 'b.png', kind: 'file' }]
   expect(winFileNames(entries)).toEqual(['a.typ', 'b.png'])
   expect(winClaudeTemps([{ name: 'claude-1', kind: 'dir' }, { name: 'other', kind: 'dir' }])).toEqual(['claude-1'])
+})
+
+// ---- Paths in an answer ---------------------------------------------------
+
+test('a Windows path in an answer (with backslashes) is a file: copied, opened and linked to', () => {
+  // The forward-slash form, which every host call takes on Windows.
+  expect(fileOf('C:\\src\\a.ts')).toEqual({ path: 'C:/src/a.ts', label: 'C:\\src\\a.ts' })
+  expect(fileOf('C:\\src\\a.ts:12:5')).toEqual({ path: 'C:/src/a.ts', label: 'C:\\src\\a.ts:12:5' })
+  expect(fileOf('..\\src\\a.png')).toEqual({ path: '../src/a.png', label: '..\\src\\a.png' })
+  expect(fileOf('\\\\server\\share\\a.ts')).toEqual({ path: '//server/share/a.ts', label: '\\\\server\\share\\a.ts' })
+  // Not a path: no extension, an illegal character, or a URL.
+  expect(fileOf('C:\\src\\a')).toBe(null)
+  expect(fileOf('a\\b\\c|d.js')).toBe(null)
+  expect(fileOf('C:\\a\\b.ts://')).toBe(null)
+  // macOS and Linux paths are unchanged.
+  expect(fileOf('/w/a.ts')).toEqual({ path: '/w/a.ts', label: '/w/a.ts' })
+  expect(fileOf('w/a.ts:3')).toEqual({ path: 'w/a.ts', label: 'w/a.ts:3' })
+  expect(fileOf('e.g.', true)).toBe(null)
 })
