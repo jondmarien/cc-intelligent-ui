@@ -20,7 +20,7 @@ import { shownFor } from './frame'
 import { hashOf } from './draw'
 import { FILL_SH, fillCall, logDebug } from './typst'
 import { isFlipHere } from './terminal'
-import { delay, copyFile, stat, write, exec, sid, uiResolve } from './api'
+import { delay, copyFile, stat, write, exec, ls, move, unlink, sid, uiResolve } from './api'
 
 export type BandInput = RenderInput<'AbovePrompt', 'terminal'>
 export type RowInput = RenderInput<'UserMessage' | 'ToolUse', 'terminal'>
@@ -287,6 +287,15 @@ function filledOf($: EngineInterface, ready: Env, p: Picture, box: PixelBox, cel
   return undefined
 }
 
+// A folder's files, then the folder, removed on Windows (no `rm -rf`).
+async function removeTree($: EngineInterface, dir: string) {
+  for (const entry of await ls($, dir).catch(() => [])) {
+    if (entry.kind === 'dir') await removeTree($, `${dir}/${entry.name}`)
+    else await unlink($, `${dir}/${entry.name}`).catch(() => undefined)
+  }
+  await unlink($, dir).catch(() => undefined)
+}
+
 // The root of a fill on Windows (FILL_SH's work, with no sh and no link):
 // fill.typ copied in and the pasted file copied to image.png, a .png file
 // (not a link: Windows makes none without Developer Mode). Null when a copy
@@ -330,10 +339,17 @@ async function makeFilled($: EngineInterface, ready: Env, p: Picture, box: Pixel
       await logDebug($, ready.cache, `fill ${p.file} failed:\n${ran.stderr}`)
       return null
     }
+    // Windows has neither mv nor rm: the part file is renamed, and the run
+    // folder's files and folders are removed one by one.
+    if (ready.win) {
+      const done = await move($, part, out).then(() => true, () => false)
+      return done ? out : null
+    }
     const moved = await exec($, ['mv', '-f', part, out])
     return moved.exitCode === 0 ? out : null
   } finally {
-    void Promise.resolve(exec($, ['rm', '-rf', run], { timeoutMs: 10000 })).catch(() => undefined)
+    if (ready.win) await removeTree($, run).catch(() => undefined)
+    else void Promise.resolve(exec($, ['rm', '-rf', run], { timeoutMs: 10000 })).catch(() => undefined)
   }
 }
 

@@ -144,6 +144,24 @@ out=$(run_installer "$d" -SkipTypst)
 [ "$(cat "$d/home/.claude/settings.json")" = '{ not json' ] && ok || bad "not JSON: the file changed"
 case $out in *"was not changed"*) ok ;; *) bad "not JSON: $out" ;; esac
 
+# The production entry point (the script's own main), with IUI_NO_TYPST only:
+# auto-update must still run. (A real -NoTypst would download the real Typst
+# here, a Windows .exe; the environment variable is the same opt-out, and the
+# switch binding is covered by the parse and by the -NoAutoUpdate run below.)
+d=$(sandbox entry)
+out=$( cd "$d" && env -i HOME="$d/home" USERPROFILE="$d/home" LOCALAPPDATA="$d/home/AppData/Local" \
+    PATH="$d/bin:/usr/bin:/bin" OS=Windows_NT PROCESSOR_ARCHITECTURE=AMD64 IUI_NO_TYPST=1 \
+    "$pwsh" -NoLogo -NoProfile -File "$script" 2>&1 || true )
+case $out in
+  *"Skipped (-NoTypst"*|*"Skipped (IUI_NO_TYPST"*|*"Typst"*"Skipped"*) ok ;;
+  *) bad "the entry point: IUI_NO_TYPST did not skip Typst: $out" ;;
+esac
+case $out in
+  *"Auto-update:  not changed (skipped)"*) bad "the entry point: auto-update was skipped with only IUI_NO_TYPST: $out" ;;
+  *) ok ;;
+esac
+[ -e "$d/home/.claude/settings.json" ] && ok || bad "the entry point: IUI_NO_TYPST alone did not set auto-update ($out)"
+
 # The options: -NoAutoUpdate changes no settings file.
 d=$(sandbox opts)
 out=$(run_installer "$d" -SkipTypst -SkipAutoUpdate)

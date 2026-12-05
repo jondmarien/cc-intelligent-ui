@@ -9,7 +9,7 @@ import type { EngineInterface } from 'claude-code'
 import { exec } from './api'
 import { EXTS } from './links'
 import { S } from './state'
-import { WIN_OPENER, whereOf, winDetachOf } from './win'
+import { WIN_OPENER, whereOf, winOpenArgv } from './win'
 import type { Target } from './targets'
 
 // How long the program that opens a target may run (it is killed after).
@@ -23,11 +23,12 @@ export function detachedArgv(argv: readonly string[]): string[] {
   return ['sh', '-c', DETACH_SH, 'sh', ...argv]
 }
 
-// The argv that runs an opener on Windows: `start /b` returns at once, so a
-// click never waits for the program (winDetachOf). Null when an argument can
-// not be passed through cmd.exe, which the caller treats as an open that
-// failed (the path is copied instead).
-export const detachedWin = (argv: readonly string[]) => winDetachOf(argv)
+// The argv that opens a target on Windows, with no shell: the program and its
+// arguments as $.process.spawn takes them (no cmd.exe, so no command line to
+// quote and nothing an answer's link or path could turn into an operator).
+// Null for a program name Windows can not run (winOpenArgv), which is an open
+// that failed (the path is copied instead).
+export const detachedWin = (argv: readonly string[]) => winOpenArgv(argv)
 
 // How an editor takes a line and a column: `-g path:line:column` (goto),
 // `path:line:column` (suffix) or `--line N --column M path` (flags).

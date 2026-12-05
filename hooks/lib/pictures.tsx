@@ -19,13 +19,13 @@ import {
 } from './images'
 import { imagePathOf } from './markdown'
 import { drawPages, hashOf, linkRowsOf, linksFor, type ShownLink } from './draw'
-import { convertCall, logDebug, parseOd, pngSize, pngSizeOf } from './typst'
+import { convertCall, logDebug, parseOd, pngSize, pngSizeOf, rootPathOf } from './typst'
 import { flipFile } from './flip'
 import { pagesOf, type Drawing } from './answer'
 import { HEADERS_SH, perlFor } from './host'
 import { frameFor, pictureColumns, shownFor, type Frame } from './frame'
 import { winClaudeTemps } from './win'
-import { delay, exists, ls, cat, stat, write, exec, sid, root, hide, redraw, show, uiResolve, nowMs } from './api'
+import { delay, exists, ls, cat, stat, write, exec, move, sid, root, hide, redraw, show, uiResolve, nowMs } from './api'
 
 export type Picture = { file: string; stamp: string; bytes: number; width: number; height: number }
 export type Shown = { source: ImageSource; columns: number; rows: number; alt: string }
@@ -274,10 +274,18 @@ async function convertOnce($: EngineInterface, ready: Env, file: string, stamp: 
     // a run that is killed or fails leaves no image.png for a later load.
     // Its own name per run: another session or load may convert the same key at once.
     const part = `${dir}/image-${Math.random().toString(36).slice(2, 10)}.part.png`
-    const { argv, env } = convertCall({ typst: ready.typst!, root: ready.root, cache: ready.cache, file, box, out: part, page: pdf?.page })
+    // Windows: the file as Typst reads it, a path in the root it compiles with
+    // (the drive), and the part file published with a rename, not `mv`.
+    const win = !!ready.win
+    const input = win ? rootPathOf(file, true) ?? file : file
+    const { argv, env } = convertCall({ typst: ready.typst!, root: ready.root, cache: ready.cache, file: input, box, out: win ? rootPathOf(part, true) ?? part : part, page: pdf?.page, ...(win ? { win: true } : {}) })
     const failed = (err: unknown) => ({ exitCode: 1, stdout: '', stderr: `did not run: ${String(err)}` })
     const ran = await exec($, argv, { timeoutMs: COMPILE_TIMEOUT_MS, env }).catch(failed)
-    const moved = ran.exitCode === 0 ? await exec($, ['mv', '-f', part, out]).catch(failed) : null
+    const moved = ran.exitCode === 0
+      ? win
+        ? await move($, part, out).then(() => ({ exitCode: 0, stderr: '' }), (err: unknown) => ({ exitCode: 1, stderr: String(err) }))
+        : await exec($, ['mv', '-f', part, out]).catch(failed)
+      : null
     if (ran.exitCode !== 0) {
       // A PDF's page that is not there is no failure: it tells the last page.
       if (!pdf || !isNoPageError(ran.stderr)) await logDebug($, ready.cache, `convert ${file} failed:\n${ran.stderr}`)

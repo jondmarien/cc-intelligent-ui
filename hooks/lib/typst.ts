@@ -13,7 +13,7 @@ import { logDebug } from './log'
 import { positionsOf, type Mark, type Positions } from './copy'
 import { hasBoldFace, leanFontsFor } from './fonts'
 import { flipFile } from './flip'
-import { WIN_MAX_PATH, winDriveOf, winRootPathOf, winStageFits, winStageOf, winFromRootOf, winFileNames, whereOf, winHomeOf, WIN_TYPST_FALLBACKS } from './win'
+import { WIN_MAX_PATH, winDocIn, winDriveOf, winRootPathOf, winStageFits, winStageOf, winFromRootOf, winFileNames, whereOf, winHomeOf, winThemeIn, WIN_TYPST_FALLBACKS } from './win'
 import { delay, getenv, exists, ls, cat, copyFile, write, exec, spawn, unlink } from './api'
 
 // The typst command and its environment. Network off (see NO_NETWORK) and a
@@ -216,12 +216,15 @@ async function themeNamesOf($: EngineInterface, root: string): Promise<Record<st
 // template's files and the doc JSON are there; false when a copy failed (the
 // caller logs it, and Typst then fails as it does with no root made).
 export async function stageWin($: EngineInterface, job: Job, run: string, doc: Doc): Promise<boolean> {
-  const docPath = `${run.replace(/\/[^/]*$/, '')}/doc.json`
+  const docIn = winDocIn(run)
+  if (!docIn) {
+    await logDebug($, job.env.cache, `stage ${run}: no drive for the doc JSON (a Typst root can not name it)`)
+    return false
+  }
   const render = winFileNames(await ls($, `${job.env.root}/render`).catch(() => [])).filter(name => STAGE_RENDER_FILES.test(name))
   const stage = winStageOf({
     run,
     root: job.env.root,
-    docPath,
     themeDir: job.themeDir,
     render,
     themes: await themeNamesOf($, job.env.root),
@@ -237,7 +240,9 @@ export async function stageWin($: EngineInterface, job: Job, run: string, doc: D
   try {
     // $.fs.write makes a file's folders, so each copy makes its own.
     for (const [from, to] of stage.copies) await copyFile($, from, to)
-    await write($, `${run}${winRootPathOf(docPath) ?? ''}/doc.json`, JSON.stringify(doc))
+    // The doc JSON at the one path Typst reads it from (<run><docIn>), so the
+    // stage and the compile's inputs can not disagree.
+    await write($, `${run}${docIn}`, JSON.stringify(doc))
     return true
   } catch (err) {
     await logDebug($, job.env.cache, `stage ${run}: a copy failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -502,11 +507,12 @@ export { logDebug } from './log'
 
 // The images that exist, for the template's allow-list: it draws any other
 // as its alt, so one bad path doesn't fail the page.
-export async function existingImages($: EngineInterface, segments: readonly string[], base: string): Promise<string[]> {
+export async function existingImages($: EngineInterface, segments: readonly string[], base: string, isWindows = false): Promise<string[]> {
   const found: string[] = []
   for (const path of new Set(segments.flatMap(localImages))) {
+    // A drive path is native (`C:/a/b.png`); a relative one joins `base`.
     const full = imagePathOf(path, base)
-    if (await exists($, full).catch(() => false)) found.push(path, full)
+    if (await exists($, full).catch(() => false)) found.push(path, isWindows ? rootPathOf(full, true) ?? full : full)
   }
   return found
 }
@@ -586,6 +592,7 @@ export function forgetTouches() {
 
 // A command with a PID line first: `sh` writes its own PID, then becomes
 // the command (exec keeps the PID), so `kill <pid>` stops the command.
+// Windows has no sh: there the program runs as it is (runKillableWin).
 export const wrapPid = (argv: readonly string[]): string[] => ['sh', '-c', 'echo $$; exec "$@"', 'sh', ...argv]
 
 // How a run ended: `isCancelled` when `signal` stopped it (its output does
@@ -599,8 +606,11 @@ export type Ran = { exitCode: number; stdout: string; stderr: string; isCancelle
 export async function runKillable(
   $: EngineInterface,
   argv: readonly string[],
-  o: { env?: Record<string, string>; signal?: AbortSignal; timeoutMs: number },
+  o: { env?: Record<string, string>; signal?: AbortSignal; timeoutMs: number; win?: boolean },
 ): Promise<Ran> {
+  // Windows has no sh to wrap the run in, so the program starts as it is
+  // ($.process.spawn of an argv): runKillableWin, below.
+  if (o.win) return runKillableWin($, argv, o)
   if (o.signal?.aborted) return { exitCode: 1, stdout: '', stderr: 'cancelled', isCancelled: true }
   let pid = ''
   let head = ''
@@ -659,6 +669,65 @@ export async function runKillable(
   return { exitCode: code, stdout, stderr }
 }
 
+// The same on Windows, with no shell: `argv` runs as it is ($.process.spawn
+// starts the program itself, no cmd.exe and no PID line). A child that can
+// not be signalled is left to the engine: its lines are dropped and the run
+// still ends, so a compile that hangs gives the text after the timeout, as on
+// macOS and Linux. A cancel or a timeout kills the child where the engine
+// gives a PID (kill /pid /t), and closes it otherwise.
+export async function runKillableWin(
+  $: EngineInterface,
+  argv: readonly string[],
+  o: { env?: Record<string, string>; signal?: AbortSignal; timeoutMs: number },
+): Promise<Ran> {
+  if (o.signal?.aborted) return { exitCode: 1, stdout: '', stderr: 'cancelled', isCancelled: true }
+  let pid: number | null = null
+  let stdout = ''
+  let stderr = ''
+  let why: 'cancel' | 'timeout' | null = null
+  let ended = false
+  let stopped: Child | null = null
+  const stop = async (reason: 'cancel' | 'timeout') => {
+    if (why || ended) return
+    why = reason
+    // A PID the engine gave: `kill` (taskkill via the engine) stops the tree.
+    if (pid) await exec($, ['kill', String(pid)], { timeoutMs: 5000 }).catch(() => undefined)
+    // No PID, or the engine kept the child: closing it ends the run.
+    await Promise.resolve(stopped?.return?.()).catch(() => undefined)
+  }
+  const onAbort = () => void stop('cancel')
+  o.signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = delay($, o.timeoutMs, () => void stop('timeout'))
+  type Child = AsyncIterator<{ stream: 'stdout' | 'stderr'; text: string }, { code: number | null } | undefined> & { pid?: number; return?: () => Promise<unknown> }
+  let child: Child | null = null
+  let code: number | null = 1
+  try {
+    child = spawn($, { argv: [...argv], ...(o.env ? { env: o.env } : {}) }) as unknown as Child
+    pid = typeof child.pid === 'number' ? child.pid : null
+    stopped = child
+    for (;;) {
+      const got = await child.next()
+      if (got.done) {
+        code = got.value?.code ?? 1
+        break
+      }
+      if (why) continue
+      if (got.value.stream === 'stderr') stderr += got.value.text
+      else stdout += got.value.text
+    }
+  } catch (err: unknown) {
+    stderr += `${stderr ? '\n' : ''}typst did not run: ${String(err)}`
+    code = 1
+  } finally {
+    ended = true
+    timer.cancel()
+    o.signal?.removeEventListener('abort', onAbort)
+  }
+  if (why === 'cancel') return { exitCode: 1, stdout, stderr, isCancelled: true }
+  if (why === 'timeout') return { exitCode: 1, stdout, stderr: 'timed out' }
+  return { exitCode: code, stdout, stderr }
+}
+
 // The first page's top margin and bullet row of a job's text.
 function firstLinePlace(job: Job, segments: readonly string[]) {
   const fit = fontFit(job.env.metrics, job.size)
@@ -670,7 +739,7 @@ function firstLinePlace(job: Job, segments: readonly string[]) {
 
 // The template's inputs for a job and its ppi (the PNG compile and the
 // probe share them). With the row grid, `grid` is 1 and `top` 0.
-export function typstInputs(job: Job, segments: readonly string[], dir: string, isSafe: boolean) {
+export function typstInputs(job: Job, segments: readonly string[], dir: string, isSafe: boolean, run?: string) {
   const fit = fontFit(job.env.metrics, job.size)
   const { widthPt, ppi, rowPt } = sizing(job.columns, job.cell, fit.columnPt)
   const { topPt } = firstLinePlace(job, segments)
@@ -683,8 +752,11 @@ export function typstInputs(job: Job, segments: readonly string[], dir: string, 
     code: fit.code,
     ...(job.env.termFont ? { 'term-font': job.env.termFont } : {}),
     ...(fauxBoldOf(job.env.metrics) ? { 'term-bold': 0 } : {}),
-    'theme-dir': job.themeDir,
-    doc: `${dir}/doc.json`,
+    // Windows: the doc and the theme as paths in the compile's root (a native
+    // path is no virtual path: Typst reads these inside its root), each at
+    // the place the stage put it.
+    'theme-dir': job.env.win && run ? winThemeIn(job.themeDir) ?? job.themeDir : job.themeDir,
+    doc: job.env.win && run ? `${run}${winDocIn(run) ?? ''}` : `${dir}/doc.json`,
     ...(job.env.win ? { platform: 'windows' } : {}),
     ...roomInputs(job.room),
     ...(isSafe ? { safe: 1 } : {}),
@@ -711,14 +783,17 @@ async function runFonts($: EngineInterface, job: Job, fonts: string, run: (fonts
 }
 
 export async function runTypst($: EngineInterface, job: Job, doc: Doc, dir: string, tag: string, isSafe: boolean, signal?: AbortSignal): Promise<Ran> {
-  const { inputs, ppi } = typstInputs(job, doc.segments, dir, isSafe)
   const fonts = await leanFor($, job, doc.segments)
+  // Windows has no sh to wrap the run in: the program starts as it is.
+  const win = !!job.env.win
   return inRoot($, job, dir, doc, run => runFonts($, job, fonts, fonts => {
+    // The inputs name the doc and the theme where the run folder holds them.
+    const { inputs, ppi } = typstInputs(job, doc.segments, dir, isSafe, run)
     const { argv, env: vars } = typstCall({
       typst: job.env.typst!, root: job.env.root, run, cache: job.env.cache, ppi, inputs, out: `${dir}/${tag}-{0p}.png`,
-      ...(fonts ? { fonts } : {}), ...(job.env.win ? { win: true } : {}),
+      ...(fonts ? { fonts } : {}), ...(win ? { win: true } : {}),
     })
-    return runKillable($, argv, { env: vars, timeoutMs: COMPILE_TIMEOUT_MS, ...(signal ? { signal } : {}) })
+    return runKillable($, argv, { env: vars, timeoutMs: COMPILE_TIMEOUT_MS, ...(win ? { win: true } : {}), ...(signal ? { signal } : {}) })
   }))
 }
 
@@ -765,14 +840,18 @@ export async function probePage(
   const typst = job.env.typst
   const images = Array.isArray(kept!.images) ? kept!.images.filter((p): p is string => typeof p === 'string') : []
   const doc = docOf(typeof kept!.base === 'string' ? kept!.base : '', segments, images)
-  const { inputs, ppi } = typstInputs(job, segments, dir, o.isSafe)
   const fonts = await leanFor($, job, segments)
+  const win = !!job.env.win
+  // The ppi of the PNG compile (the words are in its pixels).
+  let ppi = 1
   const ran = await inRoot($, job, dir, doc, run => runFonts($, job, fonts, fonts => {
+    const got = typstInputs(job, segments, dir, o.isSafe, run)
+    ppi = got.ppi
     const { argv, env } = probeCall({
-      typst, root: job.env.root, run, cache: job.env.cache, inputs: { ...inputs, page: o.page + 1 },
-      ...(fonts ? { fonts } : {}), ...(job.env.win ? { win: true } : {}),
+      typst, root: job.env.root, run, cache: job.env.cache, inputs: { ...got.inputs, page: o.page + 1 },
+      ...(fonts ? { fonts } : {}), ...(win ? { win: true } : {}),
     })
-    return runKillable($, argv, { env, timeoutMs: COMPILE_TIMEOUT_MS })
+    return runKillable($, argv, { env, timeoutMs: COMPILE_TIMEOUT_MS, ...(win ? { win: true } : {}) })
   }))
   if (ran.exitCode !== 0) {
     await logDebug($, job.env.cache, `probe ${dir} page ${o.page + 1} failed:\n${ran.stderr}`)
@@ -824,7 +903,7 @@ export async function compile($: EngineInterface, job: Job, signal?: AbortSignal
   const roomRows = job.room ? Math.ceil(job.room.heightPt / rowPt - 0.01) : undefined
   let segments = splitSegments(job.text, job.columns, segmentBudget(job.env, job.columns, job.cell), job.size, roomRows)
   const base = job.base ?? job.env.cwd
-  const images = await existingImages($, segments, base)
+  const images = await existingImages($, segments, base, !!job.env.win)
   const doc = docOf(base, segments, images)
   await write($, `${dir}/doc.json`, JSON.stringify(doc))
 

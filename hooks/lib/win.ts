@@ -170,23 +170,32 @@ export function whereOf(stdout: string, names: readonly string[]): Map<string, s
   return found
 }
 
-// A Windows command line argument, quoted for `cmd.exe`: one with a space or
-// a quote goes in quotes, and a quote in it is doubled (cmd's own rule). Null
-// for an argument cmd.exe would expand (%NAME%) or end the line at (a new
-// line): a command can not pass it, so the file opens in the system app.
-function winArgOf(arg: string): string | null {
-  if (/[%\r\n]/.test(arg)) return null
-  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg
+// Nothing an argument can carry goes through a shell here: the mod starts the
+// program itself ($.process.spawn of an argv, never a command line), so no
+// word can be read as an operator, and there is nothing to quote. What follows
+// is only what a Windows *program name* can not be at all: a name with a
+// character Windows does not allow in a file name, a path, or a name with no
+// extension. A URL is never a program name, so a link never becomes a command
+// (`winOpenArgv`).
+export function winProgramOf(arg: string): boolean {
+  if (!arg || arg.length > 260) return false
+  // No space: a name on the PATH has none (a path with one is a path, above).
+  if (/[\\/:*?"<>|\s\x00-\x1f%]/.test(arg)) return false
+  return /^[^.]/.test(arg)
 }
 
-// The argv that runs `argv` in the background on Windows: `start` returns at
-// once, so a click on a link or a file never waits for the program. Null when
-// an argument can not be passed safely (winArgOf).
-export function winDetachOf(argv: readonly string[]): string[] | null {
-  const args = argv.map(winArgOf)
-  if (args.some(a => a === null)) return null
-  // The first argument after start is the window title (empty: the program's own).
-  return ['cmd.exe', '/d', '/s', '/c', 'start', '""', '/b', ...(args as string[])]
+// The program and the arguments that open a link, a file or an editor on
+// Windows with no shell in between: the program itself, then the target as
+// it is. Null for a program name a Windows program can not be (winProgramOf).
+// Called with what `openArgv` gives (WIN_OPENER for the system app, an editor
+// and its own arguments otherwise), which is what `$.process.spawn` starts.
+export function winOpenArgv(argv: readonly string[]): string[] | null {
+  const [program, ...rest] = argv
+  if (!program) return null
+  // A program by its path (an editor found with `where`, a known editor):
+  // it is a file on this computer, and $ starts it as it is.
+  if (/^[A-Za-z]:[\\/]/.test(program)) return [program, ...rest]
+  return winProgramOf(program) ? [program, ...rest] : null
 }
 
 // The program that opens a link, or a file in its default app, on Windows:
@@ -207,19 +216,24 @@ function dirsOf(path: string, run: string): string[] {
   return out
 }
 
+// The doc JSON in a Windows run folder: the key folder's file, beside the run
+// folder (as the mod writes it), so the file and the path Typst reads agree.
+// `run` is the run folder; the doc is the folder's parent's `doc.json`, which
+// in the root is `<run>/c/.../doc.json`.
+export const winDocIn = (run: string) => winRootPathOf(`${slashesOf(run).replace(/\/+$/, '').replace(/\/[^/]*$/, '')}/doc.json`)
+
 // What a Windows run folder holds, as STAGE_SH makes it on macOS and Linux:
 // the template's files copied (Typst wants its main file inside the root), the
-// built-in themes, the theme in use when it is the user's own, the doc JSON,
-// and a copy of each allowed image. `render` are the file names under
-// `<root>/render`; `themes` maps a theme folder's name to its file names (with
-// a `/` for a folder's file); `themeFiles` are the files of the active theme
-// when it is outside `render/` (the user's own), by name in that folder;
-// `images` are paths in the root (stageArgs). Null when the plugin path has no
-// drive (a UNC share: a Typst root can not name it).
+// built-in themes, the theme in use when it is the user's own, and a copy of
+// each allowed image. `render` are the file names under `<root>/render`;
+// `themes` maps a theme folder's name to its file names; `themeFiles` are the
+// files of the active theme when it is outside `render/` (the user's own), by
+// name in that folder; `images` are paths in the root (stageArgs). The doc
+// JSON is not copied: it is written at winDocIn(run). Null when the plugin or
+// the theme path has no drive (a UNC share: a Typst root can not name it).
 export function winStageOf(o: {
   run: string
   root: string
-  docPath: string
   themeDir: string
   render: readonly string[]
   themes: Readonly<Record<string, readonly string[]>>
@@ -227,8 +241,7 @@ export function winStageOf(o: {
   images: readonly string[]
 }): Stage | null {
   const at = winRootPathOf(o.root)
-  const docIn = winRootPathOf(o.docPath)
-  if (!at || !docIn) return null
+  if (!at) return null
   const run = slashesOf(o.run).replace(/\/+$/, '')
   const here = slashesOf(o.root).replace(/\/+$/, '')
   const dirs = new Set<string>([run])
@@ -243,14 +256,20 @@ export function winStageOf(o: {
   // A theme of the user's own is outside render/: it comes in with its files.
   const themeHere = slashesOf(o.themeDir).replace(/\/+$/, '')
   const themeIn = themeHere ? winRootPathOf(themeHere) : null
+  if (themeHere && !themeIn) return null
   if (themeHere && themeIn && !themeHere.startsWith(`${here}/render/`)) for (const name of o.themeFiles) put(`${themeHere}/${name}`, `${themeIn}/${name}`)
-  for (const dir of dirsOf(`${run}${docIn}`, run)) dirs.add(dir)
   for (const image of o.images) {
     const from = winFromRootOf(image)
     if (from) put(from, image)
   }
   return { dirs: [...dirs], copies }
 }
+
+// The theme folder as Typst reads it in a run folder on Windows: its copy in
+// the stage, `<run>/c/<theme dir>/`, which is the theme's own path in the root
+// (a built-in theme is under the plugin's render/themes, a user's own under
+// its folder: both are staged there). Null when the path has no drive.
+export const winThemeIn = (themeDir: string) => winRootPathOf(themeDir)
 
 // The paths of a stage that Windows would refuse (over WIN_MAX_PATH): the
 // caller logs them, and the compile fails as it does anywhere (the text shows).

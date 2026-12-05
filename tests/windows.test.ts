@@ -1,20 +1,22 @@
 import { expect, test } from 'claude-code/testing'
 
+
 import {
-  base64BytesOf, convertCall, fillCall, imageFullsOf, measureCall, noNetworkEnv, parseOd, pngSize, probeCall, pngSizesOf, rootPathOf, stageArgs, templateIn, typstCall,
+  base64BytesOf, convertCall, fillCall, imageFullsOf, measureCall, noNetworkEnv, parseOd, pngSize, probeCall, pngSizesOf, rootPathOf, stageArgs, templateIn, typstCall, typstInputs,
 } from '../hooks/lib/typst'
 import {
-  isWindowsOs, osOf, slashesOf, winAbsOf, winBaseOf, winCacheOf, winClaudeTemps, winDetachOf, winDriveOf, winFileNames, winFromRootOf, winHomeOf, winModeOf,
-  winPathFits, winRootPathOf, winStageFits, winStageOf, winTermFontOf, winTerminalFontOf, whereOf, WIN_MAX_PATH, WIN_OPENER, WIN_TYPST_FALLBACKS,
+  isWindowsOs, osOf, slashesOf, winAbsOf, winBaseOf, winCacheOf, winClaudeTemps, winDriveOf, winFileNames, winFromRootOf, winHomeOf, winModeOf, winOpenArgv, winProgramOf,
+  winDocIn, winPathFits, winRootPathOf, winStageFits, winStageOf, winTermFontOf, winTerminalFontOf, winThemeIn, whereOf, WIN_MAX_PATH, WIN_OPENER, WIN_TYPST_FALLBACKS,
 } from '../hooks/lib/win'
 import { clipImagePaths, claudeTmpOf, claudeTmpWin } from '../hooks/lib/images'
 import { openArgv, detachedArgv, detachedWin } from '../hooks/lib/open'
 import { fileOf } from '../hooks/lib/links'
+import { imagePathOf, isDrivePath, localImages } from '../hooks/lib/markdown'
 import { S, type Env } from '../hooks/lib/state'
 import { DEFAULT_METRICS } from '../hooks/lib/state'
 import { hintText } from '../hooks/lib/clipboard'
 import { shellRcOf, SETUP_WINDOWS } from '../hooks/lib/setup'
-import { noTypstOf, typstHintOf } from '../hooks/lib/settings'
+import { DEFAULT_CELL, noTypstOf, typstHintOf } from '../hooks/lib/settings'
 
 // Windows on another OS: every function here is pure, so the paths, the
 // stage and the commands are the ones a Windows install gets.
@@ -97,7 +99,6 @@ test('the stage of a compile mirrors STAGE_SH: the template, the themes, the doc
   const stage = winStageOf({
     run: 'C:/Users/me/AppData/Local/cc-intelligent-ui/cache/k/r-1',
     root: 'C:/Users/me/.claude/plugins/cc-intelligent-ui',
-    docPath: 'C:/Users/me/AppData/Local/cc-intelligent-ui/cache/k/doc.json',
     themeDir: 'C:/Users/me/.claude/plugins/cc-intelligent-ui/render/themes/claude-code',
     render: ['md.typ', 'theme.typ', 'fonts.typ', 'measure.typ', 'convert.typ', 'fill.typ', 'packages'],
     themes: { 'claude-code': ['theme.json', 'dark.tmTheme', 'light.tmTheme'], vscode: ['theme.json', 'dark.tmTheme', 'light.tmTheme'] },
@@ -130,13 +131,13 @@ test('the stage of a compile mirrors STAGE_SH: the template, the themes, the doc
 
 test('a theme of the user\'s own comes into the root with its files; one under render/ does not', () => {
   const user = winStageOf({
-    run: 'C:/cache/k/r-1', root: 'C:/plug', docPath: 'C:/cache/k/doc.json', themeDir: 'C:/Users/me/.claude/cc-intelligent-ui/themes/mine',
+    run: 'C:/cache/k/r-1', root: 'C:/plug', themeDir: 'C:/Users/me/.claude/cc-intelligent-ui/themes/mine',
     render: ['md.typ'], themes: { vscode: ['theme.json'] }, themeFiles: ['theme.json', 'syntax.tmTheme'], images: [],
   })!
   expect(user.copies).toContainEqual(['C:/Users/me/.claude/cc-intelligent-ui/themes/mine/theme.json', 'C:/cache/k/r-1/c/Users/me/.claude/cc-intelligent-ui/themes/mine/theme.json'])
   expect(user.copies).toContainEqual(['C:/Users/me/.claude/cc-intelligent-ui/themes/mine/syntax.tmTheme', 'C:/cache/k/r-1/c/Users/me/.claude/cc-intelligent-ui/themes/mine/syntax.tmTheme'])
   const builtIn = winStageOf({
-    run: 'C:/cache/k/r-1', root: 'C:/plug', docPath: 'C:/cache/k/doc.json', themeDir: 'C:/plug/render/themes/mine',
+    run: 'C:/cache/k/r-1', root: 'C:/plug', themeDir: 'C:/plug/render/themes/mine',
     render: ['md.typ'], themes: { mine: ['theme.json'] }, themeFiles: ['theme.json'], images: [],
   })!
   expect(builtIn.copies.filter(c => c[1].includes('render/themes/mine/theme.json')).length).toBe(1)
@@ -145,14 +146,14 @@ test('a theme of the user\'s own comes into the root with its files; one under r
 test('a stage that Windows would refuse is named (MAX_PATH), and a plugin with no drive has no stage', () => {
   const long = `C:/${'x'.repeat(WIN_MAX_PATH)}`
   const stage = winStageOf({
-    run: `${long}/k/r-1`, root: 'C:/plug', docPath: `${long}/k/doc.json`, themeDir: 'C:/plug/render/themes/vscode',
+    run: `${long}/k/r-1`, root: 'C:/plug', themeDir: 'C:/plug/render/themes/vscode',
     render: ['md.typ'], themes: { vscode: ['theme.json'] }, themeFiles: [], images: [],
   })!
   expect(winStageFits(stage).length).toBeGreaterThan(0)
   expect(winPathFits(`${long}/k`)).toBe(false)
   expect(winPathFits('C:/a/b.png')).toBe(true)
   // A UNC plugin path: no root can name it, so no stage.
-  expect(winStageOf({ run: 'C:/r', root: '//server/share/plug', docPath: 'C:/r/doc.json', themeDir: 'C:/t', render: [], themes: {}, themeFiles: [], images: [] })).toBe(null)
+  expect(winStageOf({ run: 'C:/r', root: '//server/share/plug', themeDir: 'C:/t', render: [], themes: {}, themeFiles: [], images: [] })).toBe(null)
 })
 
 test('the image allow-list of a doc is read as paths in the root, Windows or POSIX', () => {
@@ -334,20 +335,27 @@ test('a click on Windows opens with FileProtocolHandler, in the background, and 
   expect(openArgv({ kind: 'web', href: 'https://x.dev' }, { isMac: false, use: { kind: 'app' } })).toEqual(['xdg-open', 'https://x.dev'])
 })
 
-test('a Windows command line quotes for cmd.exe, and refuses what it would expand or end at', () => {
-  // One argument, as winDetachOf passes it: plain, with a space, with a quote.
-  const arg = (a: string) => winDetachOf(['x.cmd', a])!.at(-1)
-  expect(arg('plain')).toBe('plain')
-  expect(arg('C:\\a b\\c.png')).toBe('"C:\\a b\\c.png"')
-  expect(arg('a"b')).toBe('"a""b"')
-  expect(winDetachOf(['x.cmd', '%TEMP%\\a.png'])).toBe(null)
-  expect(winDetachOf(['x.cmd', 'a\nb'])).toBe(null)
-  const start = winDetachOf(['C:\\bin\\code.cmd', '-g', 'C:\\a b\\c.ts:3'])!
-  expect(start.slice(0, 7)).toEqual(['cmd.exe', '/d', '/s', '/c', 'start', '""', '/b'])
-  expect(start.slice(7)).toEqual(['C:\\bin\\code.cmd', '-g', '"C:\\a b\\c.ts:3"'])
-  expect(winDetachOf(['x', '%PATH%'])).toBe(null)
+test('a Windows open starts the program itself, with no shell: a link or a path is never a command', () => {
+  // The program and its arguments go to $.process.spawn as they are.
+  expect(winOpenArgv([...WIN_OPENER, 'https://example.com/a?b=1&c=2'])).toEqual([...WIN_OPENER, 'https://example.com/a?b=1&c=2'])
+  expect(winOpenArgv([...WIN_OPENER, 'C:\\a b\\c.png'])).toEqual([...WIN_OPENER, 'C:\\a b\\c.png'])
+  expect(winOpenArgv(['C:\\bin\\code.cmd', '-g', 'C:\\a b\\c.ts:3'])).toEqual(['C:\\bin\\code.cmd', '-g', 'C:\\a b\\c.ts:3'])
+  // A link with shell operators is passed through untouched: there is no
+  // cmd.exe to read `&`, `|`, `%` or a redirect.
+  const hostile = 'https://x.dev/?a=1&calc.exe%0A&b=|whoami'
+  expect(winOpenArgv([...WIN_OPENER, hostile])!.at(-1)).toBe(hostile)
+  // A program by its name: a plain name Windows can run, and no path or
+  // operator in it.
+  expect(winProgramOf('rundll32.exe')).toBe(true)
+  expect(winProgramOf('code.cmd')).toBe(true)
+  expect(winProgramOf('C:\\bin\\code.cmd')).toBe(false)
+  expect(winProgramOf('a b.exe')).toBe(false)
+  expect(winProgramOf('a|b.exe')).toBe(false)
+  expect(winProgramOf('%TEMP%\\a.exe')).toBe(false)
+  expect(winProgramOf('https://x.dev')).toBe(false)
+  expect(winOpenArgv(['https://x.dev/a'])).toBe(null)
   // detachedWin is the Windows form; detachedArgv stays for sh.
-  expect(detachedWin(['a'])).toEqual(winDetachOf(['a']))
+  expect(detachedWin(['rundll32.exe', 'url.dll,FileProtocolHandler', 'https://x.dev'])).toEqual(['rundll32.exe', 'url.dll,FileProtocolHandler', 'https://x.dev'])
   expect(detachedArgv(['a'])[0]).toBe('sh')
 })
 
@@ -405,4 +413,65 @@ test('a Windows path in an answer (with backslashes) is a file: copied, opened a
   expect(fileOf('/w/a.ts')).toEqual({ path: '/w/a.ts', label: '/w/a.ts' })
   expect(fileOf('w/a.ts:3')).toEqual({ path: 'w/a.ts', label: 'w/a.ts:3' })
   expect(fileOf('e.g.', true)).toBe(null)
+})
+
+// ---- The review's cases ----------------------------------------------------
+
+test('the doc JSON is written where the compile reads it: one path for the stage and the inputs', () => {
+  // The doc sits in the key folder, beside the run folder, and Typst reads it
+  // at <run><docIn>; the stage writes it there (one mapping, no doc.json/doc.json).
+  const run = 'C:/Users/me/AppData/Local/cc-intelligent-ui/cache/k/r-1'
+  expect(winDocIn(run)).toBe('/c/Users/me/AppData/Local/cc-intelligent-ui/cache/k/doc.json')
+  expect(`${run}${winDocIn(run)}`).toBe('C:/Users/me/AppData/Local/cc-intelligent-ui/cache/k/r-1/c/Users/me/AppData/Local/cc-intelligent-ui/cache/k/doc.json')
+  expect(winDocIn(run)).not.toContain('doc.json/doc.json')
+  // The theme is read from its copy in the stage, at its own path in the root.
+  expect(winThemeIn('C:/plug/render/themes/claude-code')).toBe('/c/plug/render/themes/claude-code')
+  expect(winThemeIn('C:/Users/me/.claude/cc-intelligent-ui/themes/mine')).toBe('/c/Users/me/.claude/cc-intelligent-ui/themes/mine')
+})
+
+test('an image named by a Windows path reaches the allow-list as a path in the root', () => {
+  // `![P](C:\work\plot.png)` in an answer: a drive path is no URL scheme, and
+  // the allow-list Typst reads has the root form of the file.
+  expect(isDrivePath('C:\\work\\plot.png')).toBe(true)
+  expect(isDrivePath('C:/work/plot.png')).toBe(true)
+  expect(isDrivePath('https://x.dev/a.png')).toBe(false)
+  expect(localImages('![P](C:\\work\\plot.png)')).toEqual(['C:\\work\\plot.png'])
+  expect(localImages('![P](C:/work/plot.png)')).toEqual(['C:/work/plot.png'])
+  expect(localImages('![P](https://x.dev/a.png)')).toEqual([])
+  // The file as Typst gets it: relative to its base, or its drive in the root.
+  expect(imagePathOf('C:\\work\\plot.png', 'C:/base')).toBe('C:/work/plot.png')
+  expect(imagePathOf('pic.png', 'C:/base')).toBe('C:/base/pic.png')
+  expect(rootPathOf('C:/work/plot.png', true)).toBe('/c/work/plot.png')
+})
+
+test('a program by its path opens as it is; a link never becomes a command', () => {
+  // The editor `where` found: a path, started as it is by $.
+  expect(winOpenArgv(['C:\\Users\\me\\bin\\code.cmd', '-g', 'C:\\a.ts'])).toEqual(['C:\\Users\\me\\bin\\code.cmd', '-g', 'C:\\a.ts'])
+  // A link with a shell operator: passed through, never run as a command.
+  expect(winOpenArgv(['rundll32.exe', 'url.dll,FileProtocolHandler', 'https://x.dev/?a=1&calc.exe'])).toEqual([
+    'rundll32.exe', 'url.dll,FileProtocolHandler', 'https://x.dev/?a=1&calc.exe',
+  ])
+})
+
+test('a Windows compile names the doc once and the theme from the stage (the review\'s case)', () => {
+  // What typstInputs gives a Windows run: both are paths in the root, at the
+  // places the stage puts them, and the doc ends in doc.json once.
+  const dir = 'C:/Users/me/AppData/Local/cc-intelligent-ui/cache/k'
+  const run = `${dir}/r-1`
+  const job = {
+    key: 'k', requestId: 'r', text: 'Text.', columns: 80, cell: DEFAULT_CELL, theme: 'dark', size: 100, grid: true,
+    themeDir: 'C:/plug/render/themes/claude-code', env: env(), epoch: 0,
+  } as Parameters<typeof typstInputs>[0]
+  const win = typstInputs(job, ['Text.'], dir, false, run)
+  // The review's case: <run>/c/<cache>/doc.json, never doc.json/doc.json.
+  expect(win.inputs.doc).toBe(`${run}/c/Users/me/AppData/Local/cc-intelligent-ui/cache/k/doc.json`)
+  expect(win.inputs.doc!.toString().endsWith('doc.json')).toBe(true)
+  expect(win.inputs.doc!.toString().split('doc.json').length).toBe(2)
+  expect(win.inputs['theme-dir']).toBe('/c/plug/render/themes/claude-code')
+  expect(win.inputs.platform).toBe('windows')
+  // macOS and Linux keep the native paths.
+  const posix = typstInputs({ ...job, env: env({ win: undefined, isMac: true, root: '/plug' }) }, ['Text.'], '/tmp/k', false)
+  expect(posix.inputs.doc).toBe('/tmp/k/doc.json')
+  expect(posix.inputs['theme-dir']).toBe('C:/plug/render/themes/claude-code')
+  expect(posix.inputs.platform).toBe(undefined)
 })

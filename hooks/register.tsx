@@ -770,8 +770,10 @@ async function openTarget($: EngineInterface, target: Target, surface: RenderSur
   const use: Use = target.kind === 'file' ? await editorNow($) : { kind: 'app' }
   const win = !!S.env?.win
   const argv = openArgv(target, { isMac: !!S.env?.isMac, ...(win ? { isWindows: true } : {}), use })
-  // Windows: `start /b` returns at once (winDetachOf); null when cmd.exe can
-  // not take an argument, which is an open that failed (the path is copied).
+  // On Windows the program and its arguments are started as they are, with
+  // no cmd.exe: nothing in a link or a path is ever read as a command (and
+  // `start`'s instant return is not needed). Null for a program name Windows
+  // can not run, which is an open that failed (the path is copied).
   const run = argv ? (win ? detachedWin(argv) : detachedArgv(argv)) : null
   const got = run ? await exec($, run, { timeoutMs: OPEN_TIMEOUT_MS }).catch(() => null) : null
   if (S.debug) traceDebug($, `select: open ${argv?.join(' ') ?? 'none'} exit ${got ? got.exitCode : 'failed'}`)

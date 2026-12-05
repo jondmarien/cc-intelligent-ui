@@ -122,10 +122,13 @@ function Format-Path([string]$Path) {
 }
 
 # 0 when a flag is on: -Flag, or IUI_<NAME>=1 in the environment.
-function Test-Switch([string]$Flag, [string]$Variable) {
-  if ($Flag) { return $true }
-  $value = [Environment]::GetEnvironmentVariable($Variable)
-  return [bool]($value -and $value -notmatch '^(0|false|no|off)$')
+function Test-Switch([switch]$Flag, [string]$Variable) {
+  # -NoTypst / -NoAutoUpdate only when given. A switch is named here: given
+  # positionally, $Flag takes the next word ("IUI_NO_TYPST") as its value.
+  if ($Flag.IsPresent) { return $true }
+  $value = [string][Environment]::GetEnvironmentVariable($Variable)
+  if ($value.Trim() -eq '') { return $false }
+  return -not ($value.Trim() -match '^(0|false|no|off)$')
 }
 
 # A claude command, shown, then run (no input on its stdin: it can not read this script).
@@ -416,7 +419,13 @@ function Set-AutoUpdate([string]$File, [string]$Backup) {
   if ($old) { [System.IO.File]::WriteAllText($Backup, $old) }
   $part = "$File.iui-$PID"
   [System.IO.File]::WriteAllText($part, $text)
-  try { [System.IO.File]::Move($part, $File, $true) } catch { Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue; throw }
+  # Windows PowerShell 5.1 has no three-argument File.Move, and Replace wants
+  # a backup file: the old file goes (its copy is the .bak-iui) and the new one
+  # is renamed into its place, as site/install.sh's one rename does.
+  try {
+    if (Test-Path -LiteralPath $File) { Remove-Item -LiteralPath $File -Force }
+    [System.IO.File]::Move($part, $File)
+  } catch { Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue; throw }
   return $out
 }
 
@@ -482,7 +491,7 @@ Say 'It never needs administrator rights.'
 Step '1. Checks'
 Test-Platform
 Test-Claude
-if (Test-Switch $NoTypst 'IUI_NO_TYPST') {
+if (Test-Switch -Flag:$NoTypst -Variable 'IUI_NO_TYPST') {
   Step '2. Typst'
   Note 'Skipped (-NoTypst, or IUI_NO_TYPST is set).'
   $script:SummaryTypst = 'not checked (skipped)'
@@ -490,7 +499,7 @@ if (Test-Switch $NoTypst 'IUI_NO_TYPST') {
   Install-Typst
 }
 Install-Plugin
-if (Test-Switch $NoAutoUpdate 'IUI_NO_AUTO_UPDATE') {
+if (Test-Switch -Flag:$NoAutoUpdate -Variable 'IUI_NO_AUTO_UPDATE') {
   Step '4. Auto-update'
   Note 'Skipped (-NoAutoUpdate, or IUI_NO_AUTO_UPDATE is set).'
   $script:SummaryAuto = 'not changed (skipped)'
