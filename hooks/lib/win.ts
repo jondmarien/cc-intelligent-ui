@@ -174,7 +174,7 @@ export function whereOf(stdout: string, names: readonly string[]): Map<string, s
 // a quote goes in quotes, and a quote in it is doubled (cmd's own rule). Null
 // for an argument cmd.exe would expand (%NAME%) or end the line at (a new
 // line): a command can not pass it, so the file opens in the system app.
-export function winArgOf(arg: string): string | null {
+function winArgOf(arg: string): string | null {
   if (/[%\r\n]/.test(arg)) return null
   return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg
 }
@@ -206,10 +206,6 @@ function dirsOf(path: string, run: string): string[] {
   for (let dir = path.replace(/\/[^/]*$/, ''); dir.length > run.length; dir = dir.replace(/\/[^/]*$/, '')) out.push(dir)
   return out
 }
-
-// A list of file names, as a theme folder has them, expanded to files: a name
-// with a `/` is a folder's file, as `$.fs.list` gives a folder's entries.
-export const winFilesUnder = (dir: string, names: readonly string[]) => names.map(name => `${slashesOf(dir).replace(/\/+$/, '')}/${name}`)
 
 // What a Windows run folder holds, as STAGE_SH makes it on macOS and Linux:
 // the template's files copied (Typst wants its main file inside the root), the

@@ -4,7 +4,7 @@ import {
   base64BytesOf, convertCall, fillCall, imageFullsOf, measureCall, noNetworkEnv, parseOd, pngSize, probeCall, pngSizesOf, rootPathOf, stageArgs, templateIn, typstCall,
 } from '../hooks/lib/typst'
 import {
-  isWindowsOs, osOf, slashesOf, winAbsOf, winArgOf, winBaseOf, winCacheOf, winClaudeTemps, winDetachOf, winDriveOf, winFileNames, winFromRootOf, winHomeOf, winModeOf,
+  isWindowsOs, osOf, slashesOf, winAbsOf, winBaseOf, winCacheOf, winClaudeTemps, winDetachOf, winDriveOf, winFileNames, winFromRootOf, winHomeOf, winModeOf,
   winPathFits, winRootPathOf, winStageFits, winStageOf, winTermFontOf, winTerminalFontOf, whereOf, WIN_MAX_PATH, WIN_OPENER, WIN_TYPST_FALLBACKS,
 } from '../hooks/lib/win'
 import { clipImagePaths, claudeTmpOf, claudeTmpWin } from '../hooks/lib/images'
@@ -334,11 +334,13 @@ test('a click on Windows opens with FileProtocolHandler, in the background, and 
 })
 
 test('a Windows command line quotes for cmd.exe, and refuses what it would expand or end at', () => {
-  expect(winArgOf('plain')).toBe('plain')
-  expect(winArgOf('C:\\a b\\c.png')).toBe('"C:\\a b\\c.png"')
-  expect(winArgOf('a"b')).toBe('"a""b"')
-  expect(winArgOf('%TEMP%\\a.png')).toBe(null)
-  expect(winArgOf('a\nb')).toBe(null)
+  // One argument, as winDetachOf passes it: plain, with a space, with a quote.
+  const arg = (a: string) => winDetachOf(['x.cmd', a])!.at(-1)
+  expect(arg('plain')).toBe('plain')
+  expect(arg('C:\\a b\\c.png')).toBe('"C:\\a b\\c.png"')
+  expect(arg('a"b')).toBe('"a""b"')
+  expect(winDetachOf(['x.cmd', '%TEMP%\\a.png'])).toBe(null)
+  expect(winDetachOf(['x.cmd', 'a\nb'])).toBe(null)
   const start = winDetachOf(['C:\\bin\\code.cmd', '-g', 'C:\\a b\\c.ts:3'])!
   expect(start.slice(0, 7)).toEqual(['cmd.exe', '/d', '/s', '/c', 'start', '""', '/b'])
   expect(start.slice(7)).toEqual(['C:\\bin\\code.cmd', '-g', '"C:\\a b\\c.ts:3"'])
