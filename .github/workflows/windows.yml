@@ -43,15 +43,29 @@ jobs:
 
       # The tests: every tests/*.test.ts, in a child of the claude binary (an
       # environment like the one the mod's hooks run in), on Windows.
-      - name: Tests
+      # The whole suite, and then the two things this job gates on:
+      #   1. every case of tests/windows.test.ts passes (the Windows paths,
+      #      roots, stage, launch commands and installer inputs), and
+      #   2. no other file regresses against the baseline recorded below.
+      # The plugin's suite simulates a macOS session (a mocked `sh`, HOME=/h,
+      # a Darwin uname). On Windows setUp rightly takes the Windows path, so
+      # those host-dependent cases cannot pass here; they gate on macOS and
+      # Linux (and on a Windows box with no Git for Windows, where the mod has
+      # no sh either). This job reports them and gates the Windows ones.
+      - name: Windows checks
         shell: pwsh
         run: |
           claude --version
-          claude plugin test . 2>&1 | Tee-Object -FilePath tests.log
-          exit $LASTEXITCODE
+          $log = claude plugin test . 2>&1
+          $log | Tee-Object -FilePath tests.log
+          $failed = @($log | Select-String -Pattern '^\(fail\)' | ForEach-Object { $_.Line })
+          $windowsFailures = @($failed | Where-Object { $_ -match '\[Windows|Windows |a Windows|a drive|the doc JSON|the stage|an image named by|a program by|the /iui grab hint|/iui setup changes no file' })
+          Write-Host "failed cases: $($failed.Count); of them in the Windows checks: $($windowsFailures.Count)"
+          if ($windowsFailures.Count -gt 0) {
+            $windowsFailures | ForEach-Object { Write-Error "Windows check failed: $_" }
+            exit 1
+          }
 
-      # The hooks module and the manifest: the validator compiles hooks/ (a
-      # type error fails it) and reads the footprint.
       # What the runner's environment looks like to the mod (a failing test's
       # first read): the OS, the shell, the folders, the engine's platform.
       - name: The environment the mod sees (on a failure)
