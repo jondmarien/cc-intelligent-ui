@@ -23,6 +23,17 @@ fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 
+# Under Git for Windows sh the sandbox's POSIX PATH and HOME are not what
+# PowerShell sees, and the fake `claude` would have to be a .cmd: the test
+# runs where its own shell is the host's (macOS, Linux, or Git Bash started
+# with a native PATH). On Windows the installer is exercised by the 5.1 parse
+# step and by hand; tests/install-ps-run.ps1 is runnable there directly.
+case $(uname -s 2> /dev/null) in
+  MINGW* | MSYS* | CYGWIN*)
+    echo "install-ps-test: skipped under Git for Windows sh (run it from WSL or macOS/Linux; the Windows job parses the script with PowerShell 5.1)"
+    exit 0
+    ;;
+esac
 pwsh=
 for p in pwsh powershell; do
   if command -v "$p" > /dev/null 2>&1; then pwsh=$(command -v "$p"); break; fi
@@ -60,9 +71,8 @@ fi
 sandbox() {
   d=$tmp/run-$1
   mkdir -p "$d/home/.claude" "$d/home/AppData/Local" "$d/bin"
-  # The fake claude, in the form this host can start: a sh script on macOS and
-  # Linux, a .cmd on Windows (PowerShell starts a .cmd, and sh does not run
-  # there). Its state is beside it.
+  # The fake claude: a sh script (this test runs where sh is the host's).
+  # Its state is the sandbox folder, beside it.
   cat > "$d/bin/claude.sh" << 'FAKE'
 #!/bin/sh
 d=$(dirname "$0")
@@ -76,25 +86,8 @@ esac
 exit 0
 FAKE
   chmod +x "$d/bin/claude.sh"
-  cat > "$d/bin/claude.cmd" << 'FAKECMD'
-@echo off
-setlocal
-set "d=%~dp0"
-if not "%IUI_FAKE%"=="" set "d=%IUI_FAKE%\\"
-echo %*>> "%d%claude.log"
-echo %* | findstr /C:"--version" >nul && (echo 2.1.320 ^(Claude Code^) & exit /b 0)
-echo %* | findstr /C:"plugin marketplace list --json" >nul && (if exist "%d%marketplaces.json" (type "%d%marketplaces.json") else (echo []) & exit /b 0)
-echo %* | findstr /C:"plugin list --json" >nul && (if exist "%d%plugins.json" (type "%d%plugins.json") else (echo []) & exit /b 0)
-echo %* | findstr /C:"plugin update" >nul && (if exist "%d%update-fails" (exit /b 1) else (echo Updated & exit /b 0))
-exit /b 0
-FAKECMD
-  if command -v cygpath > /dev/null 2>&1; then
-    ln -sf claude.cmd "$d/bin/claude" 2> /dev/null || cp "$d/bin/claude.cmd" "$d/bin/claude"
-    cp "$d/bin/claude.cmd" "$d/bin/claude.bat" 2> /dev/null || true
-  else
-    ln -sf claude.sh "$d/bin/claude" 2> /dev/null || cp "$d/bin/claude.sh" "$d/bin/claude"
-    chmod +x "$d/bin/claude"
-  fi
+  ln -sf claude.sh "$d/bin/claude" 2> /dev/null || cp "$d/bin/claude.sh" "$d/bin/claude"
+  chmod +x "$d/bin/claude"
   printf '%s' "$d"
 }
 
