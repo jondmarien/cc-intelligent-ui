@@ -60,7 +60,10 @@ fi
 sandbox() {
   d=$tmp/run-$1
   mkdir -p "$d/home/.claude" "$d/home/AppData/Local" "$d/bin"
-  cat > "$d/bin/claude" << 'FAKE'
+  # The fake claude, in the form this host can start: a sh script on macOS and
+  # Linux, a .cmd on Windows (PowerShell starts a .cmd, and sh does not run
+  # there). Its state is beside it.
+  cat > "$d/bin/claude.sh" << 'FAKE'
 #!/bin/sh
 d=$(dirname "$0")
 echo "$*" >> "$d/claude.log"
@@ -72,7 +75,26 @@ case "$*" in
 esac
 exit 0
 FAKE
-  chmod +x "$d/bin/claude"
+  chmod +x "$d/bin/claude.sh"
+  cat > "$d/bin/claude.cmd" << 'FAKECMD'
+@echo off
+setlocal
+set "d=%~dp0"
+if not "%IUI_FAKE%"=="" set "d=%IUI_FAKE%\\"
+echo %*>> "%d%claude.log"
+echo %* | findstr /C:"--version" >nul && (echo 2.1.320 ^(Claude Code^) & exit /b 0)
+echo %* | findstr /C:"plugin marketplace list --json" >nul && (if exist "%d%marketplaces.json" (type "%d%marketplaces.json") else (echo []) & exit /b 0)
+echo %* | findstr /C:"plugin list --json" >nul && (if exist "%d%plugins.json" (type "%d%plugins.json") else (echo []) & exit /b 0)
+echo %* | findstr /C:"plugin update" >nul && (if exist "%d%update-fails" (exit /b 1) else (echo Updated & exit /b 0))
+exit /b 0
+FAKECMD
+  if command -v cygpath > /dev/null 2>&1; then
+    ln -sf claude.cmd "$d/bin/claude" 2> /dev/null || cp "$d/bin/claude.cmd" "$d/bin/claude"
+    cp "$d/bin/claude.cmd" "$d/bin/claude.bat" 2> /dev/null || true
+  else
+    ln -sf claude.sh "$d/bin/claude" 2> /dev/null || cp "$d/bin/claude.sh" "$d/bin/claude"
+    chmod +x "$d/bin/claude"
+  fi
   printf '%s' "$d"
 }
 
@@ -81,7 +103,7 @@ run_installer() {
   d=$1
   shift
   ( cd "$d" && env -i HOME="$d/home" USERPROFILE="$d/home" LOCALAPPDATA="$d/home/AppData/Local" \
-      PATH="$d/bin:/usr/bin:/bin" OS=Windows_NT PROCESSOR_ARCHITECTURE=AMD64 \
+      PATH="$d/bin:/usr/bin:/bin" OS=Windows_NT PROCESSOR_ARCHITECTURE=AMD64 IUI_FAKE="$d" \
       "$pwsh" -NoLogo -NoProfile -File "$runner" "$@" 2>&1 )
 }
 
@@ -149,7 +171,7 @@ case $out in *"was not changed"*) ok ;; *) bad "not JSON: $out" ;; esac
 # switch binding is covered by the parse and by the -NoAutoUpdate run below.)
 d=$(sandbox entry)
 out=$( cd "$d" && env -i HOME="$d/home" USERPROFILE="$d/home" LOCALAPPDATA="$d/home/AppData/Local" \
-    PATH="$d/bin:/usr/bin:/bin" OS=Windows_NT PROCESSOR_ARCHITECTURE=AMD64 IUI_NO_TYPST=1 \
+    PATH="$d/bin:/usr/bin:/bin" OS=Windows_NT PROCESSOR_ARCHITECTURE=AMD64 IUI_NO_TYPST=1 IUI_FAKE="$d" \
     "$pwsh" -NoLogo -NoProfile -File "$script" 2>&1 || true )
 case $out in
   *"Skipped (-NoTypst"*|*"Skipped (IUI_NO_TYPST"*|*"Typst"*"Skipped"*) ok ;;
