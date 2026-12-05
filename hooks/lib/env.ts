@@ -113,9 +113,11 @@ export function setUp($: EngineInterface): Promise<Env> {
     const info = await platform($).catch(() => null)
     const unameOs = osOf({ uname })
     const engineOs = osOf({ platform: info?.platform })
-    // Windows when either says so (an MSYS uname, or the engine on a box with
-    // no sh); else `uname`, which names macOS and Linux.
-    const hostOs = isWindowsOs(unameOs) || isWindowsOs(engineOs) ? 'Windows' : unameOs
+    // `uname -s` names the OS, and on Windows it is MSYS's (MINGW64_NT…): a
+    // POSIX name from it (Darwin, Linux) is the answer, also on a Windows box
+    // (Git for Windows, and the plugin's tests, which simulate a Mac).
+    // Windows only when `uname` says so or gave nothing and the engine does.
+    const hostOs = unameOs && !isWindowsOs(unameOs) ? unameOs : isWindowsOs(unameOs) || isWindowsOs(engineOs) ? 'Windows' : unameOs
     const isWindows = hostOs === 'Windows'
     let cache = made1.trim()
     let designs = made3.trim()

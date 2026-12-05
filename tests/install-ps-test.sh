@@ -32,6 +32,14 @@ if [ -z "$pwsh" ]; then
   exit 0
 fi
 
+# A native path for PowerShell: under Git for Windows sh, `cygpath -w` turns
+# /d/a/repo into D:\a\repo (a POSIX path is not a Windows path).
+native() {
+  if command -v cygpath > /dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
+}
+scriptw=$(native "$script")
+runnerw=$(native "$runner")
+
 # 1. The script parses.
 parse_error=$(printf '%s' "$script" | "$pwsh" -NoLogo -NoProfile -Command '
   $Path = [Console]::In.ReadLine()
@@ -83,7 +91,7 @@ run_installer() {
   shift
   ( cd "$d" && env -i HOME="$d/home" USERPROFILE="$d/home" LOCALAPPDATA="$d/home/AppData/Local" \
       PATH="$d/bin:/usr/bin:/bin" OS=Windows_NT PROCESSOR_ARCHITECTURE=AMD64 \
-      "$pwsh" -NoLogo -NoProfile -File "$runner" -Script "$script" "$@" 2>&1 )
+      "$pwsh" -NoLogo -NoProfile -File "$runnerw" -Script "$scriptw" "$@" 2>&1 )
 }
 
 # A run with no claude: nothing changes, and it says what to do.
