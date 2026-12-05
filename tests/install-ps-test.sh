@@ -32,21 +32,12 @@ if [ -z "$pwsh" ]; then
   exit 0
 fi
 
-# A native path for PowerShell: under Git for Windows sh, `cygpath -w` turns
-# /d/a/repo into D:\a\repo (a POSIX path is not a Windows path).
-native() {
-  if command -v cygpath > /dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
-}
-scriptw=$(native "$script")
-runnerw=$(native "$runner")
+# PowerShell resolves the paths: a POSIX path from sh (/d/a/repo) is no
+# Windows path, and cygpath's answer is not reliable here, so the runner finds
+# site/install.ps1 from its own $PSScriptRoot.
 
 # 1. The script parses.
-parse_error=$(printf '%s' "$script" | "$pwsh" -NoLogo -NoProfile -Command '
-  $Path = [Console]::In.ReadLine()
-  $errors = $null; $tokens = $null
-  [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors) | Out-Null
-  foreach ($e in $errors) { "$($e.Extent.StartLineNumber): $($e.Message)" }
-' 2>&1)
+parse_error=$("$pwsh" -NoLogo -NoProfile -File "$runner" -ParseOnly 2>&1 | grep -v '^parse ok$')
 [ -z "$parse_error" ] && ok || bad "site/install.ps1 does not parse: $parse_error"
 
 # 2. The SHA-256 of the two Windows release files is in the script, and is the
@@ -91,7 +82,7 @@ run_installer() {
   shift
   ( cd "$d" && env -i HOME="$d/home" USERPROFILE="$d/home" LOCALAPPDATA="$d/home/AppData/Local" \
       PATH="$d/bin:/usr/bin:/bin" OS=Windows_NT PROCESSOR_ARCHITECTURE=AMD64 \
-      "$pwsh" -NoLogo -NoProfile -File "$runnerw" -Script "$scriptw" "$@" 2>&1 )
+      "$pwsh" -NoLogo -NoProfile -File "$runner" "$@" 2>&1 )
 }
 
 # A run with no claude: nothing changes, and it says what to do.
