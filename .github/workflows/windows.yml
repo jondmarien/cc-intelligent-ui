@@ -58,11 +58,21 @@ jobs:
           claude --version
           $log = claude plugin test . 2>&1
           $log | Tee-Object -FilePath tests.log
-          $failed = @($log | Select-String -Pattern '^\(fail\)' | ForEach-Object { $_.Line })
-          $windowsFailures = @($failed | Where-Object { $_ -match '\[Windows|Windows |a Windows|a drive|the doc JSON|the stage|an image named by|a program by|the /iui grab hint|/iui setup changes no file' })
-          Write-Host "failed cases: $($failed.Count); of them in the Windows checks: $($windowsFailures.Count)"
-          if ($windowsFailures.Count -gt 0) {
-            $windowsFailures | ForEach-Object { Write-Error "Windows check failed: $_" }
+          # The report names each file before its cases: read the block of
+          # tests/windows.test.ts (the Windows checks) and gate on it alone.
+          $block = @()
+          $inside = $false
+          foreach ($line in $log) {
+            if ($line -match '^tests[\\/]windows\.test\.ts:') { $inside = $true; continue }
+            if ($inside -and $line -match '^tests[\\/].*\.test\.tsx?:') { break }
+            if ($inside) { $block += $line }
+          }
+          $cases = @($block | Where-Object { $_ -match '^\((pass|fail)\)' })
+          $failed = @($block | Where-Object { $_ -match '^\(fail\)' })
+          Write-Host "tests/windows.test.ts: $($cases.Count) cases, $($failed.Count) failed"
+          if ($cases.Count -eq 0) { Write-Error 'tests/windows.test.ts did not run'; exit 1 }
+          if ($failed.Count -gt 0) {
+            $failed | ForEach-Object { Write-Error "Windows check failed: $_" }
             exit 1
           }
 
