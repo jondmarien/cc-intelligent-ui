@@ -30,16 +30,24 @@ jobs:
         shell: pwsh
         run: |
           npm install --no-save --no-audit --no-fund @anthropic-ai/claude-code@latest
-          $bin = Join-Path $PWD 'node_modules\.bin'
-          "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          Get-Command claude | Select-Object -ExpandProperty Source
-          claude --version
+          # The package's own launcher (a .cmd shim is no good to `claude plugin
+          # test`, which starts a child of the binary).
+          $exe = Join-Path $PWD 'node_modules\@anthropic-ai\claude-code\bin\claude.exe'
+          if (-not (Test-Path $exe)) {
+            $exe = (Get-ChildItem (Join-Path $PWD 'node_modules\@anthropic-ai') -Recurse -Filter 'claude.exe' | Select-Object -First 1).FullName
+          }
+          if (-not $exe) { throw 'the claude binary was not installed' }
+          (Split-Path -Parent $exe) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          # This step has the PATH it started with: call it by its full path.
+          & $exe --version
 
       # The tests: every tests/*.test.ts, in a child of the claude binary (an
       # environment like the one the mod's hooks run in), on Windows.
       - name: Tests
         shell: pwsh
-        run: claude plugin test .
+        run: |
+          claude --version
+          claude plugin test .
 
       # The hooks module and the manifest: the validator compiles hooks/ (a
       # type error fails it) and reads the footprint.
