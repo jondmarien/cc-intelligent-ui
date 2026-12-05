@@ -47,10 +47,27 @@ jobs:
         shell: pwsh
         run: |
           claude --version
-          claude plugin test .
+          claude plugin test . 2>&1 | Tee-Object -FilePath tests.log
+          exit $LASTEXITCODE
 
       # The hooks module and the manifest: the validator compiles hooks/ (a
       # type error fails it) and reads the footprint.
+      # What the runner's environment looks like to the mod (a failing test's
+      # first read): the OS, the shell, the folders, the engine's platform.
+      - name: The environment the mod sees (on a failure)
+        if: failure()
+        shell: pwsh
+        run: |
+          Write-Host "OS=$env:OS PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE"
+          Write-Host "HOME=$env:HOME USERPROFILE=$env:USERPROFILE"
+          Write-Host "SHELL=$env:SHELL"
+          Write-Host "sh: $((Get-Command sh -ErrorAction SilentlyContinue).Source)"
+          Write-Host "bash: $((Get-Command bash -ErrorAction SilentlyContinue).Source)"
+          Write-Host "node: $((Get-Command node).Source)"
+          Write-Host "claude: $((Get-Command claude).Source)"
+          Write-Host '--- the first failures ---'
+          if (Test-Path tests.log) { Select-String -Path tests.log -Pattern '^\(fail\)' -Context 0,8 | Select-Object -First 3 | ForEach-Object { $_.Line; $_.Context.PostContext } }
+
       - name: Validate
         shell: pwsh
         run: claude plugin validate .
