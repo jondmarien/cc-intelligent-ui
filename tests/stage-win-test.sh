@@ -25,6 +25,15 @@ if ! command -v typst > /dev/null 2>&1 || ! command -v python3 > /dev/null 2>&1;
   echo "stage-win-test: skipped (no typst or python3)"
   exit 0
 fi
+# A `C:`-shaped tree needs a disk where `C:` is an ordinary folder name; on
+# Windows `C:` is the drive itself. There the real windows paths are checked
+# by tests/windows.test.ts and by the mod itself.
+case $(uname -s 2> /dev/null) in
+  MINGW* | MSYS* | CYGWIN* | Windows*)
+    echo "stage-win-test: skipped on Windows (a drive-letter folder cannot be made there; tests/windows.test.ts checks the same layout)"
+    exit 0
+    ;;
+esac
 
 # A native path as a path in the root, as winRootPathOf makes it: the
 # temporary folder is the disk, so `$tmp/C:/x` is `/c/x` (`C:` becomes `c`,

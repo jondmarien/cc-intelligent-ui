@@ -127,28 +127,13 @@ jobs:
         shell: pwsh
         run: sh ./tests/install-ps-test.sh
 
-      - name: Install Typst
-        shell: pwsh
-        run: |
-          # The real Typst: tests/stage-win-test.sh compiles the Windows layout.
-          $zip = Join-Path $env:RUNNER_TEMP 'typst.zip'
-          Invoke-WebRequest -Uri 'https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip' -OutFile $zip -UseBasicParsing
-          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'typst') -Force
-          $exe = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'typst') -Recurse -Filter typst.exe | Select-Object -First 1
-          Split-Path $exe.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: The Windows layout of a compile (real Typst)
-        shell: pwsh
-        run: |
-          if (-not (Get-Command python -ErrorAction SilentlyContinue)) { Write-Host 'no python: skipped'; exit 0 }
-          sh ./tests/stage-win-test.sh
-
-      # The shell tests of the mod, where sh is there (Git for Windows is on the
-      # runner): the cache sweep, the root, the fill root and the installer.
-      - name: Shell tests (Git for Windows)
+      # The mod's shell tests run under Git for Windows sh where they do not
+      # need a POSIX disk: the cache sweep (CACHE_SH) is one. The root and the
+      # fill root stage a `C:`-shaped tree, which a Windows disk cannot hold.
+      - name: The cache sweep (Git for Windows sh)
         shell: pwsh
         run: |
           $sh = 'C:\Program Files\Git\bin\sh.exe'
-          if (-not (Test-Path $sh)) { Write-Host 'no Git for Windows sh: the shell tests are skipped'; exit 0 }
+          if (-not (Test-Path $sh)) { Write-Host 'no Git for Windows sh: skipped'; exit 0 }
           & $sh tests/cache-sh-test.sh
           if ($LASTEXITCODE -ne 0) { exit 1 }
