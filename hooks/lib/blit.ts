@@ -24,7 +24,7 @@ import type { SelRow } from './select'
 import { perlFor } from './host'
 import { WRITE_PL } from './flip'
 import { traceDebug } from './log'
-import { nowMs, exec, paint, log } from './api'
+import { nowMs, exec, paint, log, write, unlink } from './api'
 
 export { bandOf, edgesOf, frameOf, framesOf, over, rgbOf, selectColor, type Frames, type Rgb } from './frames'
 
@@ -156,7 +156,15 @@ async function showPage($: EngineInterface, id: string, i: number, page: DrawnPa
     isWhole = made.isWhole
     const t2 = performance.now()
     const { path, old } = nextFile(env.cache, now)
-    const ran = await exec($, [perlFor(env.isMac), '-e', WRITE_PL, path, ...old], { stdin: toBase64(png) }).catch(err => ({ exitCode: -1, stderr: String(err) }))
+    // Windows has no perl: the hook writes the frame itself, and drops the
+    // old ones with $.fs.remove (a frame a terminal still reads goes as a
+    // file remove that fails: left to the cache sweep).
+    const ran = env.win
+      ? await write($, path, { base64: toBase64(png) } as never).then(
+        async () => { for (const each of old) await unlink($, each).catch(() => undefined); return { exitCode: 0, stderr: '' } },
+        (err: unknown) => ({ exitCode: -1, stderr: String(err) }),
+      )
+      : await exec($, [perlFor(env.isMac), '-e', WRITE_PL, path, ...old], { stdin: toBase64(png) }).catch(err => ({ exitCode: -1, stderr: String(err) }))
     const t3 = performance.now()
     if (ran.exitCode !== 0) {
       // No perl: no frame is tried again.

@@ -9,7 +9,7 @@
 3. **Compile.** The mod writes the block to a JSON file and runs `typst compile` with `render/md.typ` in a private root (see [The Typst root](#the-typst-root)). A long answer is cut into pages at block boundaries, one PNG per page. The pages stack with no gap, so Typst measures the space between the two blocks at each cut and puts it at the top of the next page.
 4. **Draw.** The hook draws one `Image` per PNG in place of the text, sized to match the terminal text (see [Text size and fonts](#text-size-and-fonts)).
 5. **Safe mode.** If a compile fails (a bad Typst block or an unknown LaTeX command), the mod compiles again with Typst blocks and math as code, and a dim line names the error. If that also fails, the normal text shows.
-6. **Cache.** Pictures go in `${TMPDIR}/cc-intelligent-ui-<uid>/` (`/tmp` when `TMPDIR` is not set). Folders older than 2 days are deleted at start. The drawing space of each answer goes in `~/.cache/cc-intelligent-ui/designs`, so its Typst drawings keep the same share of the screen in later sessions.
+6. **Cache.** Pictures go in `${TMPDIR}/cc-intelligent-ui-<uid>/` (`/tmp` when `TMPDIR` is not set); on Windows, in `%LOCALAPPDATA%\cc-intelligent-ui\cache`. Folders older than 2 days are deleted at start. The drawing space of each answer goes in `~/.cache/cc-intelligent-ui/designs` (`%LOCALAPPDATA%\cc-intelligent-ui\designs` on Windows), so its Typst drawings keep the same share of the screen in later sessions.
 7. **Link rows.** Under the pages, the mod draws one dim row for each web link, file path and command in the Markdown: an OSC 8 `Link` for a link or an existing file, and a `Button` that copies a command. With picture select on, these rows are not drawn, because the links are live in the picture.
 8. **The plan.** A `ui.render` hook on the ExitPlanMode row draws the plan. A `tool.call` hook asks the mod's own approval question, and a `classic.PermissionRequest` hook passes the answer to Claude Code, so its dialog does not show.
 9. **Pasted images.** The `prompt.edit` and `prompt.change` hooks note the `[Image #N]` numbers in the draft. Hooks on `AbovePrompt` and `UserMessage` draw a small preview of each, from the PNG that Claude Code wrote at the paste. For a pasted image path, the preview uses the file that the clipboard names. Typst fills the preview's cells with `render/fill.typ`, in a root with only that template and the image.
@@ -33,6 +33,8 @@ Typst blocks run as code, and Typst code can read any file under its root. So ea
 - A link to each image that the answer names, if it is a real image file.
 
 Other paths are not found, and `..` cannot leave the root. The network is off, and only the vendored packages in `render/packages/` load.
+
+On Windows there is no `sh` and no `ln -s` (a link needs Developer Mode or an administrator), so `$.fs` copies the same files into the run folder, and Typst 0.15 reads them through its virtual paths: `C:/a/b.png` is `/c/a/b.png` in the root, and the root holds `<run>\c\a\b.png`. A drive letter in a root path is an error in Typst 0.15, which is why the root is never the plugin's path itself.
 
 ## Copy and the clipboard
 

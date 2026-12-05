@@ -13,13 +13,15 @@ import { logDebug } from './log'
 import { positionsOf, type Mark, type Positions } from './copy'
 import { hasBoldFace, leanFontsFor } from './fonts'
 import { flipFile } from './flip'
-import { delay, getenv, exists, ls, cat, write, exec, spawn } from './api'
+import { WIN_MAX_PATH, winDocIn, winDriveOf, winRootPathOf, winStageFits, winStageOf, winFromRootOf, winFileNames, whereOf, winHomeOf, winThemeIn, WIN_TYPST_FALLBACKS } from './win'
+import { delay, getenv, exists, ls, cat, copyFile, write, exec, spawn, unlink } from './api'
 
 // The typst command and its environment. Network off (see NO_NETWORK) and a
 // package cache of our own, so only the vendored packages load, and the
 // fonts of S.fontPaths (Ghostty's own font). `fonts`:
 // the lean font folder (fonts.ts) in place of all system fonts. `run`: the
 // root that STAGE_SH made, so the answer's code reads no other file.
+// `win`: the paths are Windows paths (typst.ts stageWin makes the root).
 export function typstCall(o: {
   typst: string
   root: string
@@ -29,6 +31,7 @@ export function typstCall(o: {
   inputs: Readonly<Record<string, string | number>>
   out: string
   fonts?: string
+  win?: boolean
 }): { argv: string[]; env: Record<string, string> } {
   const argv = [
     o.typst, 'compile',
@@ -39,10 +42,10 @@ export function typstCall(o: {
     '--diagnostic-format', 'short',
     '--ppi', o.ppi.toFixed(4),
     ...Object.entries(o.inputs).flatMap(([k, v]) => ['--input', `${k}=${v}`]),
-    templateIn(o.run, o.root),
+    templateIn(o.run, o.root, o.win),
     o.out,
   ]
-  return { argv, env: noNetworkEnv(o.cache) }
+  return { argv, env: noNetworkEnv(o.cache, o.win) }
 }
 
 // ---- The root of a compile: only the files the mod puts there -------------
@@ -95,8 +98,10 @@ export const STAGE_SH = [
 ].join('\n')
 
 // A path as Typst reads it in its root: `.`, `..` and empty parts resolved
-// by name; null when `..` goes above the root.
-export function rootPathOf(path: string): string | null {
+// by name; null when `..` goes above the root. On Windows the root is the
+// drive (`C:/a/b` is `/c/a/b`: winRootPathOf).
+export function rootPathOf(path: string, isWindows = false): string | null {
+  if (isWindows) return winRootPathOf(path)
   const parts: string[] = []
   for (const part of path.split('/')) {
     if (part === '' || part === '.') continue
@@ -107,7 +112,7 @@ export function rootPathOf(path: string): string | null {
 }
 
 // The template's main file in a run folder.
-export const templateIn = (run: string, root: string) => `${run}${rootPathOf(root) ?? ''}/render/md.typ`
+export const templateIn = (run: string, root: string, isWindows = false) => `${run}${rootPathOf(root, isWindows) ?? ''}/render/md.typ`
 
 // The doc JSON the template reads: the base folder, the segments and the
 // allow-list of images (path and full path of each, existingImages), and
@@ -119,13 +124,13 @@ export const docOf = (base: string, segments: readonly string[], images: readonl
   ({ base, segments, images, ...(segments.length > 1 ? { seams: seamsOf(segments) } : {}) })
 
 // The full paths of a doc's allowed images (the odd entries), as in the root.
-export const imageFullsOf = (images: readonly string[]) =>
-  images.filter((_, i) => i % 2 === 1).map(rootPathOf).filter((p): p is string => !!p)
+export const imageFullsOf = (images: readonly string[], isWindows = false) =>
+  images.filter((_, i) => i % 2 === 1).map(path => rootPathOf(path, isWindows)).filter((p): p is string => !!p)
 
 // The arguments of STAGE_SH for a run folder: the images by their full
 // paths (and the images their SVGs link to), each once.
-export function stageArgs(run: string, root: string, docPath: string, themeDir: string, images: readonly string[], linked: readonly string[] = []): string[] {
-  return [run, rootPathOf(root) ?? '', rootPathOf(docPath) ?? '', rootPathOf(themeDir) ?? '', ...new Set([...imageFullsOf(images), ...linked])]
+export function stageArgs(run: string, root: string, docPath: string, themeDir: string, images: readonly string[], linked: readonly string[] = [], isWindows = false): string[] {
+  return [run, rootPathOf(root, isWindows) ?? '', rootPathOf(docPath, isWindows) ?? '', rootPathOf(themeDir, isWindows) ?? '', ...new Set([...imageFullsOf(images, isWindows), ...linked])]
 }
 
 const IMAGE_NAME = /\.(png|jpe?g|gif|svg|webp)$/i
@@ -166,6 +171,15 @@ const runFolderIn = (dir: string) => `${dir}/r-${(++runs).toString(36)}${Math.ra
 // 2-day sweep (it may be another run's, when its name was taken).
 export async function inRoot<T>($: EngineInterface, job: Job, dir: string, doc: Doc, use: (run: string) => Promise<T>): Promise<T> {
   const run = runFolderIn(dir)
+  if (job.env.win) {
+    const made = await stageWin($, job, run, doc)
+    if (!made) await logDebug($, job.env.cache, `the root ${run} could not be made (Windows)`)
+    try {
+      return await use(run)
+    } finally {
+      if (made) void removeWin($, run)
+    }
+  }
   const args = stageArgs(run, job.env.root, `${dir}/doc.json`, job.themeDir, doc.images, await svgLinks($, doc.images))
   const made = await exec($, ['sh', '-c', STAGE_SH, 'sh', ...args], { stdin: JSON.stringify(doc), timeoutMs: 10000 }).catch(() => null)
   if (made?.exitCode !== 0) await logDebug($, job.env.cache, `the root ${run} could not be made: ${made?.stderr ?? 'sh did not run'}`)
@@ -176,6 +190,85 @@ export async function inRoot<T>($: EngineInterface, job: Job, dir: string, doc: 
   }
 }
 
+// ---- The root on Windows ---------------------------------------------------
+// Windows has no sh to run STAGE_SH, and a process that is not elevated makes
+// no link, so the same files are copied with $.fs: the template's files, the
+// built-in themes, the theme in use when it is the user's own, the doc JSON,
+// and each allowed image. An image under the plugin or the theme folder is
+// there already, as it is through a link on macOS and Linux.
+
+// The files of `<root>/render` a compile reads: the .typ files and the theme
+// files at the top of render/.
+const STAGE_RENDER_FILES = /\.(typ|tmTheme|json)$/i
+
+// The file names of each folder under `<root>/render/themes`, as STAGE_SH
+// links them (`ln -s "$p"/render/*` takes a folder with its files).
+async function themeNamesOf($: EngineInterface, root: string): Promise<Record<string, string[]>> {
+  const found: Record<string, string[]> = {}
+  for (const entry of await ls($, `${root}/render/themes`).catch(() => [])) {
+    if (entry.kind !== 'dir') continue
+    found[entry.name] = winFileNames(await ls($, `${root}/render/themes/${entry.name}`).catch(() => []))
+  }
+  return found
+}
+
+// Makes the root of a compile on Windows (STAGE_SH's work). True when the
+// template's files and the doc JSON are there; false when a copy failed (the
+// caller logs it, and Typst then fails as it does with no root made).
+export async function stageWin($: EngineInterface, job: Job, run: string, doc: Doc): Promise<boolean> {
+  const docIn = winDocIn(run)
+  if (!docIn) {
+    await logDebug($, job.env.cache, `stage ${run}: no drive for the doc JSON (a Typst root can not name it)`)
+    return false
+  }
+  const render = winFileNames(await ls($, `${job.env.root}/render`).catch(() => [])).filter(name => STAGE_RENDER_FILES.test(name))
+  const stage = winStageOf({
+    run,
+    root: job.env.root,
+    themeDir: job.themeDir,
+    render,
+    themes: await themeNamesOf($, job.env.root),
+    themeFiles: winFileNames(await ls($, job.themeDir).catch(() => [])),
+    images: imageFullsOf(doc.images, true),
+  })
+  if (!stage) {
+    await logDebug($, job.env.cache, `stage ${run}: the plugin path ${job.env.root} has no drive (a Typst root can not name it)`)
+    return false
+  }
+  const over = winStageFits(stage)
+  if (over.length) await logDebug($, job.env.cache, `stage ${run}: ${over.length} path(s) over ${WIN_MAX_PATH} characters (MAX_PATH), e.g. ${over[0]}`)
+  try {
+    // $.fs.write makes a file's folders, so each copy makes its own.
+    for (const [from, to] of stage.copies) await copyFile($, from, to)
+    // The doc JSON at the one path Typst reads it from (<run><docIn>), so the
+    // stage and the compile's inputs can not disagree.
+    await write($, `${run}${docIn}`, JSON.stringify(doc))
+    return true
+  } catch (err) {
+    await logDebug($, job.env.cache, `stage ${run}: a copy failed: ${err instanceof Error ? err.message : String(err)}`)
+    return false
+  }
+}
+
+// Removes a Windows run folder: its files, then its folders from the deepest
+// up. A file another process holds is left to the cache sweep (2 days).
+export async function removeWin($: EngineInterface, run: string) {
+  const files: string[] = []
+  const dirs: string[] = []
+  const walk = async (dir: string) => {
+    dirs.push(dir)
+    for (const entry of await ls($, dir).catch(() => [])) {
+      const path = `${dir}/${entry.name}`
+      if (entry.kind === 'dir') await walk(path)
+      else files.push(path)
+    }
+  }
+  const base = run.replace(/\\/g, '/').replace(/\/+$/, '')
+  await walk(base)
+  for (const file of files) await unlink($, file).catch(() => undefined)
+  for (const dir of dirs.reverse()) await unlink($, dir).catch(() => undefined)
+}
+
 // The arguments that load only the fonts of a lean folder (and Typst's own).
 export const fontArgs = (fonts?: string) => (fonts ? ['--ignore-system-fonts', '--font-path', fonts] : [])
 
@@ -184,7 +277,8 @@ export const fontArgs = (fonts?: string) => (fonts ? ['--ignore-system-fonts', '
 // ppi, 1 pt is 1 pixel. For a PDF, `page` is the page (it fits the box,
 // larger too), and the errors are in the human format: only it has the
 // hint with the page count of a page that does not exist. It runs no
-// answer code, so it keeps the root at / (it only reads the file).
+// answer code, so it keeps the root at the whole disk (it only reads the
+// file): `/` on macOS and Linux, `C:/` on Windows.
 export function convertCall(o: {
   typst: string
   root: string
@@ -193,10 +287,11 @@ export function convertCall(o: {
   box: { width: number; height: number }
   out: string
   page?: number
+  win?: boolean
 }): { argv: string[]; env: Record<string, string> } {
   const argv = [
     o.typst, 'compile',
-    '--root', '/',
+    '--root', o.win ? driveOf(o.file) : '/',
     '--format', 'png',
     '--diagnostic-format', o.page ? 'human' : 'short',
     '--ppi', '72',
@@ -207,8 +302,13 @@ export function convertCall(o: {
     `${o.root}/render/convert.typ`,
     o.out,
   ]
-  return { argv, env: noNetworkEnv(o.cache) }
+  return { argv, env: noNetworkEnv(o.cache, o.win) }
 }
+
+// The drive a Windows path is on, as `--root` takes it: `C:/a` is `C:/` (a
+// file on a UNC share has no drive: the whole disk is not a root there, and
+// Typst fails as it does for any path outside a root).
+export const driveOf = (path: string) => /^([A-Za-z]):\//.exec(path.replace(/\\/g, '/'))?.[1]?.toUpperCase() + ':/' || '/'
 
 // A pasted image's preview made to fill `box` pixels (the cells it is drawn
 // in) exactly (render/fill.typ), in the root `run` that FILL_SH made: the
@@ -246,7 +346,7 @@ export const FILL_SH = [
   'cp "$p/render/fill.typ" "$r/fill.typ" && ln -s "$f" "$r/image.png" || { rm -rf "$r"; exit 1; }',
 ].join('\n')
 
-export function noNetworkEnv(cache: string): Record<string, string> {
+export function noNetworkEnv(cache: string, isWindows = false): Record<string, string> {
   return {
     HTTPS_PROXY: NO_NETWORK,
     HTTP_PROXY: NO_NETWORK,
@@ -257,15 +357,17 @@ export function noNetworkEnv(cache: string): Record<string, string> {
     NO_PROXY: '',
     no_proxy: '',
     TYPST_PACKAGE_CACHE_PATH: `${cache}/pkg-cache`,
-    // The user's own folders stay (':' is the separator on macOS and Linux).
-    ...fontPathsEnv(cache),
+    // The user's own folders stay (':' is the separator on macOS and Linux,
+    // ';' on Windows: Typst's own ENV_PATH_SEP).
+    ...fontPathsEnv(cache, isWindows),
   }
 }
 
 // TYPST_FONT_PATHS with no empty entries (Typst stops at one); a folder that
 // is not there when the user's value has only empty entries.
-function fontPathsEnv(cache: string): { TYPST_FONT_PATHS?: string } {
-  const paths = [...S.userFontPaths.split(':'), S.fontPaths].filter(Boolean).join(':')
+function fontPathsEnv(cache: string, isWindows: boolean): { TYPST_FONT_PATHS?: string } {
+  const sep = isWindows ? ';' : ':'
+  const paths = [...S.userFontPaths.split(sep), S.fontPaths].filter(Boolean).join(sep)
   return paths ? { TYPST_FONT_PATHS: paths } : S.userFontPaths ? { TYPST_FONT_PATHS: `${cache}/no-fonts` } : {}
 }
 
@@ -285,6 +387,45 @@ export function parseOd(stdout: string): number[][] {
     .split(/^@$/m)
     .slice(0, -1)
     .map(part => part.split(/\s+/).filter(Boolean).map(hex => Number.parseInt(hex, 16)))
+}
+
+// The PNG width and height of each file, read in the hook (Windows, with no
+// `od` to run): null for a file that is not a PNG (a read that failed, or
+// fewer than 24 bytes). One read a file, so a page's size costs one call.
+export async function pngSizesOf($: EngineInterface, files: readonly string[]): Promise<({ width: number; height: number } | null)[]> {
+  const sizes: ({ width: number; height: number } | null)[] = []
+  for (const file of files) {
+    const got = await cat($, file, { as: 'bytes' }).catch(() => null)
+    sizes.push(got ? pngSize(base64BytesOf(got.base64).slice(0, 24)) : null)
+  }
+  return sizes
+}
+
+// The bytes a standard base64 text holds, decoded in the hook (no Buffer, no
+// atob in a hooks module; the PNG's first bytes are all that is read).
+export function base64BytesOf(text: string): number[] {
+  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  const clean = text.replace(/[^A-Za-z0-9+/]/g, '')
+  const out: number[] = []
+  const at = (i: number) => (i < clean.length ? table.indexOf(clean[i]!) : -1)
+  for (let i = 0; i + 1 < clean.length; i += 4) {
+    const a = at(i)
+    const b = at(i + 1)
+    const c = at(i + 2)
+    const d = at(i + 3)
+    if (a < 0 || b < 0) break
+    out.push((a << 2) | (b >> 4))
+    if (c >= 0) out.push(((b & 15) << 4) | (c >> 2))
+    if (c >= 0 && d >= 0) out.push(((c & 3) << 6) | d)
+  }
+  return out
+}
+
+// The PNG size of a file, read in the hook (Windows, with no `od` to run):
+// null for a file that is not a PNG (a read that failed, or no first 24 bytes).
+export async function pngSizeOf($: EngineInterface, file: string): Promise<{ width: number; height: number } | null> {
+  const got = await cat($, file, { as: 'bytes' }).catch(() => null)
+  return got ? pngSize(base64BytesOf(got.base64).slice(0, 24)) : null
 }
 
 // Any failed compile is tried once more with `safe=1`: the template then
@@ -309,11 +450,28 @@ export async function findTypst($: EngineInterface): Promise<string | null> {
   return null
 }
 
+// The typst program on Windows: `where typst` (a .exe first: a .cmd shim can
+// not be spawned without cmd.exe), then WIN_TYPST_FALLBACKS under
+// %USERPROFILE%. A path from `where` is a Windows path; Typst takes it as is.
+export async function findTypstWin($: EngineInterface): Promise<string | null> {
+  const got = await exec($, ['where', 'typst'], { timeoutMs: 5000 }).catch(() => null)
+  const fromPath = got?.exitCode === 0 ? whereOf(got.stdout, ['typst']).get('typst') ?? '' : ''
+  if (fromPath) return fromPath
+  const home = winHomeOf((await getenv($, 'USERPROFILE').catch(() => undefined)) ?? '')
+  for (const each of WIN_TYPST_FALLBACKS) {
+    const path = home ? `${home}${each.slice(1)}` : ''
+    if (path && (await exists($, path).catch(() => false))) return path
+  }
+  return null
+}
+
 // The argv that measures the fonts: the active theme's body and code fonts
-// (theme.typ reads theme.json, which needs `--root /`).
-export const measureCall = (typst: string, root: string, family: string, themeDir: string) => [
-  typst, 'eval', 'query(<m>).first().value', '--in', `${root}/render/measure.typ`, '--root', '/',
-  '--input', `term-font=${family}`, '--input', `theme-dir=${themeDir}`,
+// (theme.typ reads theme.json, which needs a root that holds it). `win`: the
+// root is the drive the plugin is on, and the theme folder is a Windows path
+// (a root of `/` is no Windows root).
+export const measureCall = (typst: string, root: string, family: string, themeDir: string, win = false): string[] => [
+  typst, 'eval', 'query(<m>).first().value', '--in', `${root}/render/measure.typ`, '--root', (win ? winDriveOf(root) : null) ?? '/',
+  '--input', `term-font=${family}`, '--input', `theme-dir=${themeDir}`, ...(win ? ['--input', 'platform=windows'] : []),
 ]
 
 // The theme's font lists of a measure, when they are lists of names.
@@ -326,9 +484,9 @@ export function leanFontsOf(v: unknown): LeanFonts | undefined {
 // The fonts' metrics from render/measure.typ; the macOS defaults when that
 // fails. With the font list (in the same time): whether the terminal's font
 // has a bold face.
-export async function measureFonts($: EngineInterface, typst: string, root: string, cache: string, family: string, themeDir: string): Promise<Metrics> {
-  const argv = measureCall(typst, root, family, themeDir)
-  const env = noNetworkEnv(cache)
+export async function measureFonts($: EngineInterface, typst: string, root: string, cache: string, family: string, themeDir: string, win = false): Promise<Metrics> {
+  const argv = measureCall(typst, root, family, themeDir, win)
+  const env = noNetworkEnv(cache, win)
   const [got, listed] = await Promise.all([
     exec($, argv, { timeoutMs: 10000, env }).catch(() => null),
     family ? exec($, [typst, 'fonts', '--variants'], { timeoutMs: 10000, env }).catch(() => null) : null,
@@ -349,11 +507,12 @@ export { logDebug } from './log'
 
 // The images that exist, for the template's allow-list: it draws any other
 // as its alt, so one bad path doesn't fail the page.
-export async function existingImages($: EngineInterface, segments: readonly string[], base: string): Promise<string[]> {
+export async function existingImages($: EngineInterface, segments: readonly string[], base: string, isWindows = false): Promise<string[]> {
   const found: string[] = []
   for (const path of new Set(segments.flatMap(localImages))) {
+    // A drive path is native (`C:/a/b.png`); a relative one joins `base`.
     const full = imagePathOf(path, base)
-    if (await exists($, full).catch(() => false)) found.push(path, full)
+    if (await exists($, full).catch(() => false)) found.push(path, isWindows ? rootPathOf(full, true) ?? full : full)
   }
   return found
 }
@@ -400,9 +559,28 @@ export function touchLater($: EngineInterface, path: string) {
     touchTimer = null
     const paths = [...toTouch].slice(0, TOUCH_BATCH)
     for (const each of paths) toTouch.delete(each)
-    if (paths.length) void Promise.resolve(exec($, ['touch', '-c', ...paths], { timeoutMs: 5000 })).catch(() => undefined)
+    // Windows has no touch: a few bytes go in each folder (a design's folder
+    // and a key folder), and the cache sweep there reads the marker's time.
+    if (paths.length && S.env?.win) void touchWin($, paths).catch(() => undefined)
+    else if (paths.length) void Promise.resolve(exec($, ['touch', '-c', ...paths], { timeoutMs: 5000 })).catch(() => undefined)
     if (toTouch.size) touchLater($, toTouch.values().next().value!)
   })
+}
+
+// The marker a Windows cache folder keeps its last use in (USED_OF below).
+export const USED_OF = '.used'
+
+// A Windows path's last use, noted in a marker file beside it: the sweep
+// there reads the marker (`winSweepOf`), and a folder without one goes by its
+// own mtime. A design file is a file, so its marker is `<file>.used`; a key
+// folder and a font folder keep `<folder>/.used`. A few bytes a path.
+async function touchWin($: EngineInterface, paths: readonly string[]) {
+  const now = String(Date.now())
+  for (const path of paths) {
+    const isFile = /\.[^/]+$/.test(path) && !/\/fonts-[0-9a-f]+$/.test(path)
+    const marker = isFile ? `${path}.used` : `${path}/${USED_OF}`
+    await write($, marker, now).catch(() => undefined)
+  }
 }
 
 // Clears the paths not touched yet and the timer (for tests).
@@ -414,6 +592,7 @@ export function forgetTouches() {
 
 // A command with a PID line first: `sh` writes its own PID, then becomes
 // the command (exec keeps the PID), so `kill <pid>` stops the command.
+// Windows has no sh: there the program runs as it is (runKillableWin).
 export const wrapPid = (argv: readonly string[]): string[] => ['sh', '-c', 'echo $$; exec "$@"', 'sh', ...argv]
 
 // How a run ended: `isCancelled` when `signal` stopped it (its output does
@@ -427,8 +606,11 @@ export type Ran = { exitCode: number; stdout: string; stderr: string; isCancelle
 export async function runKillable(
   $: EngineInterface,
   argv: readonly string[],
-  o: { env?: Record<string, string>; signal?: AbortSignal; timeoutMs: number },
+  o: { env?: Record<string, string>; signal?: AbortSignal; timeoutMs: number; win?: boolean },
 ): Promise<Ran> {
+  // Windows has no sh to wrap the run in, so the program starts as it is
+  // ($.process.spawn of an argv): runKillableWin, below.
+  if (o.win) return runKillableWin($, argv, o)
   if (o.signal?.aborted) return { exitCode: 1, stdout: '', stderr: 'cancelled', isCancelled: true }
   let pid = ''
   let head = ''
@@ -487,6 +669,65 @@ export async function runKillable(
   return { exitCode: code, stdout, stderr }
 }
 
+// The same on Windows, with no shell: `argv` runs as it is ($.process.spawn
+// starts the program itself, no cmd.exe and no PID line). A child that can
+// not be signalled is left to the engine: its lines are dropped and the run
+// still ends, so a compile that hangs gives the text after the timeout, as on
+// macOS and Linux. A cancel or a timeout kills the child where the engine
+// gives a PID (kill /pid /t), and closes it otherwise.
+export async function runKillableWin(
+  $: EngineInterface,
+  argv: readonly string[],
+  o: { env?: Record<string, string>; signal?: AbortSignal; timeoutMs: number },
+): Promise<Ran> {
+  if (o.signal?.aborted) return { exitCode: 1, stdout: '', stderr: 'cancelled', isCancelled: true }
+  let pid: number | null = null
+  let stdout = ''
+  let stderr = ''
+  let why: 'cancel' | 'timeout' | null = null
+  let ended = false
+  let stopped: Child | null = null
+  const stop = async (reason: 'cancel' | 'timeout') => {
+    if (why || ended) return
+    why = reason
+    // A PID the engine gave: `kill` (taskkill via the engine) stops the tree.
+    if (pid) await exec($, ['kill', String(pid)], { timeoutMs: 5000 }).catch(() => undefined)
+    // No PID, or the engine kept the child: closing it ends the run.
+    await Promise.resolve(stopped?.return?.()).catch(() => undefined)
+  }
+  const onAbort = () => void stop('cancel')
+  o.signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = delay($, o.timeoutMs, () => void stop('timeout'))
+  type Child = AsyncIterator<{ stream: 'stdout' | 'stderr'; text: string }, { code: number | null } | undefined> & { pid?: number; return?: () => Promise<unknown> }
+  let child: Child | null = null
+  let code: number | null = 1
+  try {
+    child = spawn($, { argv: [...argv], ...(o.env ? { env: o.env } : {}) }) as unknown as Child
+    pid = typeof child.pid === 'number' ? child.pid : null
+    stopped = child
+    for (;;) {
+      const got = await child.next()
+      if (got.done) {
+        code = got.value?.code ?? 1
+        break
+      }
+      if (why) continue
+      if (got.value.stream === 'stderr') stderr += got.value.text
+      else stdout += got.value.text
+    }
+  } catch (err: unknown) {
+    stderr += `${stderr ? '\n' : ''}typst did not run: ${String(err)}`
+    code = 1
+  } finally {
+    ended = true
+    timer.cancel()
+    o.signal?.removeEventListener('abort', onAbort)
+  }
+  if (why === 'cancel') return { exitCode: 1, stdout, stderr, isCancelled: true }
+  if (why === 'timeout') return { exitCode: 1, stdout, stderr: 'timed out' }
+  return { exitCode: code, stdout, stderr }
+}
+
 // The first page's top margin and bullet row of a job's text.
 function firstLinePlace(job: Job, segments: readonly string[]) {
   const fit = fontFit(job.env.metrics, job.size)
@@ -498,7 +739,7 @@ function firstLinePlace(job: Job, segments: readonly string[]) {
 
 // The template's inputs for a job and its ppi (the PNG compile and the
 // probe share them). With the row grid, `grid` is 1 and `top` 0.
-export function typstInputs(job: Job, segments: readonly string[], dir: string, isSafe: boolean) {
+export function typstInputs(job: Job, segments: readonly string[], dir: string, isSafe: boolean, run?: string) {
   const fit = fontFit(job.env.metrics, job.size)
   const { widthPt, ppi, rowPt } = sizing(job.columns, job.cell, fit.columnPt)
   const { topPt } = firstLinePlace(job, segments)
@@ -511,8 +752,12 @@ export function typstInputs(job: Job, segments: readonly string[], dir: string, 
     code: fit.code,
     ...(job.env.termFont ? { 'term-font': job.env.termFont } : {}),
     ...(fauxBoldOf(job.env.metrics) ? { 'term-bold': 0 } : {}),
-    'theme-dir': job.themeDir,
-    doc: `${dir}/doc.json`,
+    // Windows: the doc and the theme as paths in the compile's root (a native
+    // path is no virtual path: Typst reads these inside its root), each at
+    // the place the stage put it.
+    'theme-dir': job.env.win && run ? winThemeIn(job.themeDir) ?? job.themeDir : job.themeDir,
+    doc: job.env.win && run ? `${run}${winDocIn(run) ?? ''}` : `${dir}/doc.json`,
+    ...(job.env.win ? { platform: 'windows' } : {}),
     ...roomInputs(job.room),
     ...(isSafe ? { safe: 1 } : {}),
   }
@@ -521,7 +766,7 @@ export function typstInputs(job: Job, segments: readonly string[], dir: string, 
 
 // The lean font folder for a job's segments ('' none: all fonts), noted as in use.
 async function leanFor($: EngineInterface, job: Job, segments: readonly string[]): Promise<string> {
-  const fonts = await leanFontsFor($, job.env, segments, noNetworkEnv(job.env.cache)).catch(() => '')
+  const fonts = await leanFontsFor($, job.env, segments, noNetworkEnv(job.env.cache, job.env.win)).catch(() => '')
   if (fonts) touchLater($, fonts)
   return fonts
 }
@@ -538,11 +783,17 @@ async function runFonts($: EngineInterface, job: Job, fonts: string, run: (fonts
 }
 
 export async function runTypst($: EngineInterface, job: Job, doc: Doc, dir: string, tag: string, isSafe: boolean, signal?: AbortSignal): Promise<Ran> {
-  const { inputs, ppi } = typstInputs(job, doc.segments, dir, isSafe)
   const fonts = await leanFor($, job, doc.segments)
+  // Windows has no sh to wrap the run in: the program starts as it is.
+  const win = !!job.env.win
   return inRoot($, job, dir, doc, run => runFonts($, job, fonts, fonts => {
-    const { argv, env: vars } = typstCall({ typst: job.env.typst!, root: job.env.root, run, cache: job.env.cache, ppi, inputs, out: `${dir}/${tag}-{0p}.png`, ...(fonts ? { fonts } : {}) })
-    return runKillable($, argv, { env: vars, timeoutMs: COMPILE_TIMEOUT_MS, ...(signal ? { signal } : {}) })
+    // The inputs name the doc and the theme where the run folder holds them.
+    const { inputs, ppi } = typstInputs(job, doc.segments, dir, isSafe, run)
+    const { argv, env: vars } = typstCall({
+      typst: job.env.typst!, root: job.env.root, run, cache: job.env.cache, ppi, inputs, out: `${dir}/${tag}-{0p}.png`,
+      ...(fonts ? { fonts } : {}), ...(win ? { win: true } : {}),
+    })
+    return runKillable($, argv, { env: vars, timeoutMs: COMPILE_TIMEOUT_MS, ...(win ? { win: true } : {}), ...(signal ? { signal } : {}) })
   }))
 }
 
@@ -551,7 +802,7 @@ export async function runTypst($: EngineInterface, job: Job, doc: Doc, dir: stri
 // `typst query` of the template's <mdpos> marks with probe=1: the PNG
 // compile's own inputs (and `page`), root (a run folder of its own), package
 // path, fonts and env (no ppi, format or out).
-export function probeCall(o: { typst: string; root: string; run: string; cache: string; inputs: Readonly<Record<string, string | number>>; fonts?: string }): { argv: string[]; env: Record<string, string> } {
+export function probeCall(o: { typst: string; root: string; run: string; cache: string; inputs: Readonly<Record<string, string | number>>; fonts?: string; win?: boolean }): { argv: string[]; env: Record<string, string> } {
   const argv = [
     o.typst, 'query',
     '--root', o.run,
@@ -559,11 +810,11 @@ export function probeCall(o: { typst: string; root: string; run: string; cache: 
     ...fontArgs(o.fonts),
     '--diagnostic-format', 'short',
     ...Object.entries({ ...o.inputs, probe: 1 }).flatMap(([k, v]) => ['--input', `${k}=${v}`]),
-    templateIn(o.run, o.root),
+    templateIn(o.run, o.root, o.win),
     '<mdpos>',
     '--field', 'value',
   ]
-  return { argv, env: noNetworkEnv(o.cache) }
+  return { argv, env: noNetworkEnv(o.cache, o.win) }
 }
 
 // A drawn page's file says how it was compiled: `b` and `d` (the split
@@ -589,11 +840,18 @@ export async function probePage(
   const typst = job.env.typst
   const images = Array.isArray(kept!.images) ? kept!.images.filter((p): p is string => typeof p === 'string') : []
   const doc = docOf(typeof kept!.base === 'string' ? kept!.base : '', segments, images)
-  const { inputs, ppi } = typstInputs(job, segments, dir, o.isSafe)
   const fonts = await leanFor($, job, segments)
+  const win = !!job.env.win
+  // The ppi of the PNG compile (the words are in its pixels).
+  let ppi = 1
   const ran = await inRoot($, job, dir, doc, run => runFonts($, job, fonts, fonts => {
-    const { argv, env } = probeCall({ typst, root: job.env.root, run, cache: job.env.cache, inputs: { ...inputs, page: o.page + 1 }, ...(fonts ? { fonts } : {}) })
-    return runKillable($, argv, { env, timeoutMs: COMPILE_TIMEOUT_MS })
+    const got = typstInputs(job, segments, dir, o.isSafe, run)
+    ppi = got.ppi
+    const { argv, env } = probeCall({
+      typst, root: job.env.root, run, cache: job.env.cache, inputs: { ...got.inputs, page: o.page + 1 },
+      ...(fonts ? { fonts } : {}), ...(win ? { win: true } : {}),
+    })
+    return runKillable($, argv, { env, timeoutMs: COMPILE_TIMEOUT_MS, ...(win ? { win: true } : {}) })
   }))
   if (ran.exitCode !== 0) {
     await logDebug($, job.env.cache, `probe ${dir} page ${o.page + 1} failed:\n${ran.stderr}`)
@@ -615,8 +873,8 @@ async function pagesOfRun($: EngineInterface, job: Job, dir: string, tag: string
     .sort((x, y) => Number(x.replace(/\D/g, '')) - Number(y.replace(/\D/g, '')))
     .map(name => `${dir}/${name}`)
   if (!files.length) return null
-  const heads = await exec($, ['sh', '-c', HEADERS_SH, 'sh', ...files])
-  const sizes = parseOd(heads.stdout).map(pngSize)
+  // No od on Windows: the hook reads each PNG's first bytes.
+  const sizes = job.env.win ? await pngSizesOf($, files) : parseOd((await exec($, ['sh', '-c', HEADERS_SH, 'sh', ...files])).stdout).map(pngSize)
   if (sizes.length !== files.length || sizes.some(s => !s)) {
     await logDebug($, job.env.cache, `compile ${job.key}: could not read PNG sizes`)
     return null
@@ -645,7 +903,7 @@ export async function compile($: EngineInterface, job: Job, signal?: AbortSignal
   const roomRows = job.room ? Math.ceil(job.room.heightPt / rowPt - 0.01) : undefined
   let segments = splitSegments(job.text, job.columns, segmentBudget(job.env, job.columns, job.cell), job.size, roomRows)
   const base = job.base ?? job.env.cwd
-  const images = await existingImages($, segments, base)
+  const images = await existingImages($, segments, base, !!job.env.win)
   const doc = docOf(base, segments, images)
   await write($, `${dir}/doc.json`, JSON.stringify(doc))
 
@@ -709,7 +967,7 @@ async function flipPages($: EngineInterface, job: Job, pages: readonly Page[], s
   const flipped: Page[] = []
   for (const p of pages) {
     const out = p.file.replace(/\/([^/]*)$/, '/f$1')
-    const made = await flipFile($, { src: p.file, out, rows: p.rows, isPage: true, perl: perlFor(job.env.isMac), ...(signal ? { signal } : {}) })
+    const made = await flipFile($, { src: p.file, out, rows: p.rows, isPage: true, perl: perlFor(job.env.isMac), ...(job.env.win ? { win: true } : {}), ...(signal ? { signal } : {}) })
     if (signal?.aborted) return 'cancelled'
     if (!made) {
       await logDebug($, job.env.cache, `compile ${job.key}: could not store ${p.file} for herdr in iTerm2`)

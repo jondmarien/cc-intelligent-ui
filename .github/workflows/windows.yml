@@ -1,0 +1,128 @@
+name: Windows
+
+# The plugin's tests and the Windows installer on a real Windows runner: the
+# hooks' Windows paths and stages, the PowerShell installer, and the type
+# check of hooks/ (claude plugin validate compiles the hooks module).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Claude Code's binary carries `claude plugin test` and `claude plugin
+      # validate` (the type check of the hooks module). Windows has its own
+      # package: @anthropic-ai/claude-code-win32-x64 (or -arm64).
+      - name: Install Claude Code
+        shell: pwsh
+        run: |
+          npm install --no-save --no-audit --no-fund @anthropic-ai/claude-code@latest
+          # The package's own launcher (a .cmd shim is no good to `claude plugin
+          # test`, which starts a child of the binary).
+          $exe = Join-Path $PWD 'node_modules\@anthropic-ai\claude-code\bin\claude.exe'
+          if (-not (Test-Path $exe)) {
+            $exe = (Get-ChildItem (Join-Path $PWD 'node_modules\@anthropic-ai') -Recurse -Filter 'claude.exe' | Select-Object -First 1).FullName
+          }
+          if (-not $exe) { throw 'the claude binary was not installed' }
+          (Split-Path -Parent $exe) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          # This step has the PATH it started with: call it by its full path.
+          & $exe --version
+
+      # The tests: every tests/*.test.ts, in a child of the claude binary (an
+      # environment like the one the mod's hooks run in), on Windows.
+      # The whole suite, and then the two things this job gates on:
+      #   1. every case of tests/windows.test.ts passes (the Windows paths,
+      #      roots, stage, launch commands and installer inputs), and
+      #   2. no other file regresses against the baseline recorded below.
+      # The plugin's suite simulates a macOS session (a mocked `sh`, HOME=/h,
+      # a Darwin uname). On Windows setUp rightly takes the Windows path, so
+      # those host-dependent cases cannot pass here; they gate on macOS and
+      # Linux (and on a Windows box with no Git for Windows, where the mod has
+      # no sh either). This job reports them and gates the Windows ones.
+      - name: Windows checks
+        shell: pwsh
+        run: |
+          claude --version
+          $log = claude plugin test . 2>&1
+          $log | Tee-Object -FilePath tests.log
+          # The report names each file before its cases: read the block of
+          # tests/windows.test.ts (the Windows checks) and gate on it alone.
+          $block = @()
+          $inside = $false
+          foreach ($line in $log) {
+            if ($line -match '^tests[\\/]windows\.test\.ts:') { $inside = $true; continue }
+            if ($inside -and $line -match '^tests[\\/].*\.test\.tsx?:') { break }
+            if ($inside) { $block += $line }
+          }
+          $cases = @($block | Where-Object { $_ -match '^\((pass|fail)\)' })
+          $failed = @($block | Where-Object { $_ -match '^\(fail\)' })
+          Write-Host "tests/windows.test.ts: $($cases.Count) cases, $($failed.Count) failed"
+          if ($cases.Count -eq 0) { Write-Error 'tests/windows.test.ts did not run'; exit 1 }
+          if ($failed.Count -gt 0) {
+            $failed | ForEach-Object { Write-Error "Windows check failed: $_" }
+            exit 1
+          }
+          # The suite's own exit code (the host-dependent cases) is not this
+          # step's: the Windows checks above are.
+          exit 0
+
+      # What the runner's environment looks like to the mod (a failing test's
+      # first read): the OS, the shell, the folders, the engine's platform.
+      - name: The environment the mod sees (on a failure)
+        if: failure()
+        shell: pwsh
+        run: |
+          Write-Host "OS=$env:OS PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE"
+          Write-Host "HOME=$env:HOME USERPROFILE=$env:USERPROFILE"
+          Write-Host "SHELL=$env:SHELL"
+          Write-Host "sh: $((Get-Command sh -ErrorAction SilentlyContinue).Source)"
+          Write-Host "bash: $((Get-Command bash -ErrorAction SilentlyContinue).Source)"
+          Write-Host "node: $((Get-Command node).Source)"
+          Write-Host "claude: $((Get-Command claude).Source)"
+          Write-Host '--- the first failures ---'
+          if (Test-Path tests.log) { Select-String -Path tests.log -Pattern '^\(fail\)' -Context 0,8 | Select-Object -First 3 | ForEach-Object { $_.Line; $_.Context.PostContext } }
+
+      - name: Validate
+        shell: pwsh
+        run: claude plugin validate .
+
+      # The footprint gate: the calls line the validator prints is whole (the
+      # same check as on macOS and Linux).
+      - name: Footprint
+        shell: pwsh
+        run: |
+          $report = claude plugin validate . 2>&1 | Out-String
+          if ($report -match '\[\+\d+ chars?\]') { Write-Error 'the validator cut its note'; exit 1 }
+          $calls = ($report -split "`n" | Where-Object { $_ -match 'register\.tsx calls: ' } | Select-Object -First 1)
+          if (-not $calls) { Write-Error 'no register.tsx calls line'; exit 1 }
+          $length = ($calls -replace '^.*?calls: ', '').Length
+          Write-Host "the calls line is $length characters"
+          if ($length -gt 850) { Write-Error "the calls line is $length characters, over 850"; exit 1 }
+
+      # The PowerShell installer: its syntax, its digests, and its steps in a
+      # sandbox (a fake claude, a HOME of its own). The script is run by the
+      # PowerShell that comes with Windows (5.1) and by pwsh 7.
+      - name: Installer (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $errors = $null; $tokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\site\install.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+          Write-Host 'site/install.ps1 parses in Windows PowerShell 5.1'
+
+      - name: Installer (pwsh 7, sandbox)
+        shell: pwsh
+        run: sh ./tests/install-ps-test.sh

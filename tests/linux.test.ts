@@ -120,7 +120,10 @@ test('a password manager\'s copy is never read: each Linux read looks at the tar
 test('the /iui grab hint line: on when the watcher sees the changes, else off with the reason', () => {
   const base = { isMac: true, hostOs: 'Darwin', isRemote: false, isOn: true, none: false, drawn: true, running: true, way: null as ClipWay | null }
   expect(hintText(base)).toBe('on')
-  expect(hintText({ ...base, isMac: false, hostOs: 'FreeBSD' })).toBe('off (not macOS or Linux)')
+  expect(hintText({ ...base, isMac: false, hostOs: 'FreeBSD' })).toBe('off (not macOS, Linux or Windows)')
+  // Windows has no clipboard watcher here: /iui grab reads the selection.
+  expect(hintText({ ...base, isMac: false, hostOs: 'Windows' })).toBe('off (no clipboard watcher on Windows: /iui grab reads the selection)')
+  expect(hintText({ ...base, isMac: false, hostOs: 'Windows', isRemote: true })).toBe('off (ssh)')
   expect(hintText({ ...base, isRemote: true })).toBe('off (ssh)')
   expect(hintText({ ...base, isOn: false })).toBe('off (Intelligent UI is off)')
   expect(hintText({ ...base, none: true })).toBe('off (no PerlObjCBridge in /usr/bin/perl)')

@@ -5,6 +5,7 @@
 import type { Cell } from './state'
 import { CONVERT_MAX_SIDE, MAX_IMAGE_ROWS, PATH_TEXT_MAX, PATHS_MOST, PICTURE_MAX_ROWS, PICTURE_MIN_ROWS, PICTURE_ROOM_ROWS, type Height } from './settings'
 import { hashOf } from './draw'
+import { slashesOf } from './win'
 
 // The most rows a picture under a row (or a drawing's room) takes in a
 // terminal of `terminalRows` rows (frameFor(...).rows), by `height` (/iui
@@ -208,6 +209,25 @@ export function claudeTmpOf(o: { tmpdir?: string; uid: string; isMac: boolean })
   return `${base}/claude-${uid}`
 }
 
+// Claude Code's temp folder of this user on Windows: <CLAUDE_CODE_TMPDIR or
+// %TEMP%>\claude-<user>. Windows has no user number, and the number in the
+// name is not known: the paste folder is looked for by its session (pasteDirs
+// searches the folders whose name starts with `claude-`). '' when neither
+// folder is set.
+export function claudeTmpWin(o: { temp?: string; tmpdir?: string; localAppdata?: string }): string {
+  const base = [o.tmpdir, o.temp, o.localAppdata].map(dir => (dir ?? '').trim().replace(/[\\/]+$/, '')).find(dir => /^[A-Za-z]:\//.test(dir.replace(/\\/g, '/')))
+  if (!base) return ''
+  const full = base.replace(/\\/g, '/')
+  // The number is not known: the root itself, and pasteDirWin searches it.
+  return `${full}/claude`
+}
+
+// The `claude-…` folders under a Windows temp folder, when Claude Code's own
+// name of this session is not known: each is the folder of one session's
+// pastes (`<folder>/<project>/<session>/images`).
+export const winPasteRoots = (entries: readonly { name: string; kind: string }[]) =>
+  entries.filter(entry => entry.kind === 'dir' && /^claude-/i.test(entry.name)).map(entry => entry.name)
+
 // Where Claude Code keeps the images pasted in a session, and image N there.
 export const pasteDirOf = (claudeTmp: string, cwd: string, sessionId: string) => `${claudeTmp}/${projectSlug(cwd)}/${sessionId}/images`
 export const pastedImagePath = (dir: string, n: number) => `${dir}/${n}.png`
@@ -228,7 +248,7 @@ export const isPastedImage = (path: string) => /\.(png|jpe?g|webp)$/i.test(path)
 // `~/…`, from `cwd`, or a file:// URL (percent-decoded). Null for any other
 // text (a word that is not an image file's path), an empty one, or one over
 // PATH_TEXT_MAX chars or PATHS_MOST paths.
-export function clipImagePaths(text: string, o: { cwd: string; home: string }): string[] | null {
+export function clipImagePaths(text: string, o: { cwd: string; home: string; isWindows?: boolean }): string[] | null {
   if (text.length > PATH_TEXT_MAX) return null
   const words: string[] = []
   for (const line of text.split(/\r?\n/)) {
@@ -247,6 +267,9 @@ export function clipImagePaths(text: string, o: { cwd: string; home: string }): 
 // Null for an open quote, a backslash at the end, or a plain line whose
 // later word starts as a path does.
 function lineWords(line: string): string[] | null {
+  // A whole line that is a Windows path, unquoted (Explorer writes quotes,
+  // but a copied text may not): its backslashes are separators, not escapes.
+  if (/^[A-Za-z]:[\\/]/.test(line) && !/["\r\n]/.test(line)) return [line]
   if (!/['"\\]/.test(line)) {
     const plain = line.split(/\s+/)
     if (plain.length > 1 && plain.every(isPastedImage)) return plain
@@ -284,12 +307,25 @@ function lineWords(line: string): string[] | null {
 }
 
 // A word as an absolute path; null for a control character, another URL
-// scheme, `~user`, or a bad percent escape.
-function absolutePath(word: string, o: { cwd: string; home: string }): string | null {
+// scheme, `~user`, or a bad percent escape. A Windows path (`C:\a\b.png`, or
+// `\\server\share\a.png`) is one too: Explorer's Copy as path gives it with
+// quotes, and `%20` is not in it (a space is a space).
+function absolutePath(word: string, o: { cwd: string; home: string; isWindows?: boolean }): string | null {
   const bad = /[\x00-\x1f\x7f]/
   if (!word || bad.test(word)) return null
+  if (/^[A-Za-z]:[\\/]/.test(word) || /^\\\\[^\\]/.test(word)) return slashesOf(word)
   if (/^file:\/\//i.test(word)) {
     const rest = word.slice(7).replace(/^localhost(?=\/)/i, '')
+    // A file URL of a Windows path: file:///C:/a/b.png.
+    if (/^\/[A-Za-z]:\//.test(rest)) {
+      let path: string
+      try {
+        path = decodeURIComponent(rest.slice(1))
+      } catch {
+        return null
+      }
+      return bad.test(path) ? null : path
+    }
     if (!rest.startsWith('/')) return null
     let path: string
     try {

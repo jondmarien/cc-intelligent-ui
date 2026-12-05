@@ -48,7 +48,7 @@ It also writes when it changes a `$.ui.copy` that has picture cells to its text.
 
 | Where | What | Kept |
 |---|---|---|
-| `$TMPDIR/cc-intelligent-ui-<uid>` (`/tmp` when `TMPDIR` is not set) | The private cache folder (mode 700): drawn pages, converted images, previews of pasted images, and one folder for each Typst compile (the [Typst root](#typst)) | Compile folders until the compile ends; other folders 2 days (not `pkg-cache`, Typst's package cache) |
+| `$TMPDIR/cc-intelligent-ui-<uid>` (`/tmp` when `TMPDIR` is not set; `%LOCALAPPDATA%\cc-intelligent-ui\cache` on Windows) | The private cache folder (mode 700): drawn pages, converted images, previews of pasted images, and one folder for each Typst compile (the [Typst root](#typst)) | Compile folders until the compile ends; other folders 2 days (not `pkg-cache`, Typst's package cache) |
 | `~/.cache/cc-intelligent-ui/designs` | The size of each Typst drawing, so it keeps its size in later sessions | 180 days |
 | `~/.cache/cc-intelligent-ui/fonts` | Fonts copied out of a terminal app, such as Ghostty's JetBrains Mono | |
 

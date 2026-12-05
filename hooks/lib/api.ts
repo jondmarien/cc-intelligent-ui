@@ -20,8 +20,8 @@ export type EnvName =
   | 'CMUX_SOCKET_PATH' | 'CMUX_SURFACE_ID' | 'CMUX_WORKSPACE_ID' | 'COLORFGBG' | 'DISABLE_AUTOUPDATER' | 'DISABLE_UPDATES' | 'DISPLAY'
   | 'GHOSTTY_BIN_DIR' | 'GHOSTTY_RESOURCES_DIR' | 'HERDR_ENV' | 'HOME'
   | 'ITERM_PROFILE' | 'ITERM_SESSION_ID' | 'IUI_DEBUG' | 'IUI_FONT' | 'IUI_FORCE' | 'IUI_INLINE' | 'IUI_MODE' | 'KITTY_CONFIG_DIRECTORY' | 'KITTY_INSTALLATION_DIR' | 'KITTY_PID'
-  | 'KITTY_WINDOW_ID' | 'LC_TERMINAL' | 'RIO_CONFIG_HOME' | 'SHELL' | 'SSH_CONNECTION' | 'SSH_TTY' | 'STY'
-  | 'TERM' | 'TERM_PROGRAM' | 'TERM_PROGRAM_VERSION' | 'TMUX' | 'TYPST_FONT_PATHS' | 'WAYLAND_DISPLAY' | 'XDG_CONFIG_HOME' | 'XDG_CURRENT_DESKTOP' | 'ZDOTDIR'
+  | 'KITTY_WINDOW_ID' | 'LC_TERMINAL' | 'LOCALAPPDATA' | 'RIO_CONFIG_HOME' | 'SHELL' | 'SSH_CONNECTION' | 'SSH_TTY' | 'STY'
+  | 'TEMP' | 'TERM' | 'TERM_PROGRAM' | 'TERM_PROGRAM_VERSION' | 'TMUX' | 'TYPST_FONT_PATHS' | 'USERPROFILE' | 'WAYLAND_DISPLAY' | 'WINDIR' | 'XDG_CONFIG_HOME' | 'XDG_CURRENT_DESKTOP' | 'ZDOTDIR'
 
 export function delay($: EngineInterface, ms: number, fn: () => void) {
   return $.clock.after(ms, fn)
@@ -76,17 +76,21 @@ export function getenv($: EngineInterface, name: EnvName): Promise<string | unde
     case 'KITTY_PID': return $.env.get('KITTY_PID')
     case 'KITTY_WINDOW_ID': return $.env.get('KITTY_WINDOW_ID')
     case 'LC_TERMINAL': return $.env.get('LC_TERMINAL')
+    case 'LOCALAPPDATA': return $.env.get('LOCALAPPDATA')
     case 'RIO_CONFIG_HOME': return $.env.get('RIO_CONFIG_HOME')
     case 'SHELL': return $.env.get('SHELL')
     case 'SSH_CONNECTION': return $.env.get('SSH_CONNECTION')
     case 'SSH_TTY': return $.env.get('SSH_TTY')
     case 'STY': return $.env.get('STY')
+    case 'TEMP': return $.env.get('TEMP')
     case 'TERM': return $.env.get('TERM')
     case 'TERM_PROGRAM': return $.env.get('TERM_PROGRAM')
     case 'TERM_PROGRAM_VERSION': return $.env.get('TERM_PROGRAM_VERSION')
     case 'TMUX': return $.env.get('TMUX')
     case 'TYPST_FONT_PATHS': return $.env.get('TYPST_FONT_PATHS')
+    case 'USERPROFILE': return $.env.get('USERPROFILE')
     case 'WAYLAND_DISPLAY': return $.env.get('WAYLAND_DISPLAY')
+    case 'WINDIR': return $.env.get('WINDIR')
     case 'XDG_CONFIG_HOME': return $.env.get('XDG_CONFIG_HOME')
     case 'XDG_CURRENT_DESKTOP': return $.env.get('XDG_CURRENT_DESKTOP')
     case 'ZDOTDIR': return $.env.get('ZDOTDIR')
@@ -113,6 +117,22 @@ export function stat($: EngineInterface, path: string, options?: FsStatOptions) 
   return $.fs.stat(path, options)
 }
 
+// $.fs.copy: a file, made or replaced, its folders made. (The engine's own
+// copy refuses a folder on macOS and Linux and takes one on Windows.)
+export function copyFile($: EngineInterface, from: string, to: string) {
+  return $.fs.copy(from, to)
+}
+
+// $.fs.rename: a file to another name, on one disk.
+export function move($: EngineInterface, from: string, to: string) {
+  return $.fs.rename(from, to)
+}
+
+// $.fs.remove: a file.
+export function unlink($: EngineInterface, path: string) {
+  return $.fs.remove(path)
+}
+
 export function write($: EngineInterface, path: string, text: string) {
   return $.fs.write(path, text)
 }
@@ -121,8 +141,17 @@ export function http($: EngineInterface, url: string, init?: HttpInit) {
   return $.http.fetch(url, init)
 }
 
+// The plugin's folder. Forward slashes on Windows too: Windows takes them in
+// every call, Typst needs them (0.15 refuses a backslash in a virtual path),
+// and the mod's own paths join with `/` (win.ts slashesOf).
 export function pluginRoot($: EngineInterface) {
-  return $.plugin.root
+  return $.plugin.root.replace(/\\/g, '/')
+}
+
+// The engine's own platform (`win32` on Windows): the shell-free way to know
+// the OS, where `uname` needs sh (Git for Windows may not be there).
+export function platform($: EngineInterface) {
+  return $.session.info()
 }
 
 export function exec($: EngineInterface, argv: readonly string[], init?: ProcessRunInit) {
@@ -137,8 +166,10 @@ export function send($: EngineInterface, input: Parameters<EngineInterface['prom
   return $.prompt.submit(input)
 }
 
+// The session's folder, with forward slashes on Windows (as pluginRoot, and
+// because it is the doc JSON's `base`, which Typst reads).
 export function cwd($: EngineInterface) {
-  return $.session.cwd()
+  return $.session.cwd().then(dir => dir.replace(/\\/g, '/'))
 }
 
 export function sid($: EngineInterface) {

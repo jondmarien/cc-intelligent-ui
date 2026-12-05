@@ -55,7 +55,7 @@ import { drawPageField, pasteDir, pdfPagesOf, rowsAfter, sentOf, underRow, type 
 import { drawPreviews, filePreviews, forgetPaths, keepPaths, pathPaste, pathsOf, previewRetry, previewsOf, previewsUnder, sameNumbers, type Preview } from './lib/composer'
 import { checkUpdates, loadUpdates, updateLine, updateNotice, type UpdateState } from './lib/updates'
 import { nowMs, write, surf, save, copy, uiSelection, toast, sid, exec, delay } from './lib/api'
-import { detachedArgv, editorNow, OPEN_TIMEOUT_MS, openArgv, openedText, useName, type Use } from './lib/open'
+import { detachedArgv, detachedWin, editorNow, OPEN_TIMEOUT_MS, openArgv, openedText, useName, type Use } from './lib/open'
 import {
   currentPlan, decidePlan, decisionOf, drawAskLine, drawPlanResult, drawPlanUse, isPlanQuestion, planFileOf, planInputOf, planOf,
   planShownOf, PLAN_DRAW_WAIT_MS, scheduleClear, type PlanVerdict,
@@ -768,8 +768,14 @@ async function clickAt($: EngineInterface, d: Drawn & { job?: Job }, post: Selec
 // newer copy (or a new native selection) while it opened keeps the clipboard.
 async function openTarget($: EngineInterface, target: Target, surface: RenderSurface, turn: Turn) {
   const use: Use = target.kind === 'file' ? await editorNow($) : { kind: 'app' }
-  const argv = openArgv(target, { isMac: !!S.env?.isMac, use })
-  const got = argv ? await exec($, detachedArgv(argv), { timeoutMs: OPEN_TIMEOUT_MS }).catch(() => null) : null
+  const win = !!S.env?.win
+  const argv = openArgv(target, { isMac: !!S.env?.isMac, ...(win ? { isWindows: true } : {}), use })
+  // On Windows the program and its arguments are started as they are, with
+  // no cmd.exe: nothing in a link or a path is ever read as a command (and
+  // `start`'s instant return is not needed). Null for a program name Windows
+  // can not run, which is an open that failed (the path is copied).
+  const run = argv ? (win ? detachedWin(argv) : detachedArgv(argv)) : null
+  const got = run ? await exec($, run, { timeoutMs: OPEN_TIMEOUT_MS }).catch(() => null) : null
   if (S.debug) traceDebug($, `select: open ${argv?.join(' ') ?? 'none'} exit ${got ? got.exitCode : 'failed'}`)
   if (got?.exitCode === 0) return void toast($, openedText(target, use))
   // No argv for a file: the system app could run it (openArgv), so it only copies.
@@ -1153,15 +1159,17 @@ export const register: Register = on => {
       // A measure with no term metrics: Typst does not have the font (it would fall back).
       const missing = !!ready.typst && ready.metrics !== DEFAULT_METRICS && !ready.metrics.term
       const font = !ready.termFont
-        ? `terminal font not known (${ready.isMac ? 'Menlo' : "the theme's code font"} assumed${S.isRemote ? '; set IUI_FONT to name it' : ''})`
+        ? `terminal font not known (${ready.isMac ? 'Menlo' : ready.win ? 'Consolas' : "the theme's code font"} assumed${S.isRemote ? '; set IUI_FONT to name it' : ''})`
         : `terminal font ${ready.termFont}${S.fontByVar ? ' (IUI_FONT)' : ''}${missing ? " (Typst does not have this font, so the pictures use the theme's fonts)" : ''}`
-      const typst = ready.typst ? `Typst: ${ready.typst}` : `Typst: not found (${typstHintOf(ready.isMac)})`
+      const typst = ready.typst ? `Typst: ${ready.typst}` : `Typst: not found (${typstHintOf(ready.isMac, !!ready.win)})`
       const terminal = S.cacheProblem
         ? `Intelligent UI draws no pictures: ${S.cacheProblem} (it never uses a shared folder instead)`
         : ready.canDraw
         ? `this terminal draws pictures${ready.inline ? (S.isRemote ? ' (over ssh, sent as bytes)' : ' (sent as bytes: IUI_INLINE)') : ''}`
         : S.isHerdr && S.setupNeeded
         ? 'Claude Code draws no pictures in herdr until CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1 is set when it starts (run /iui setup), so answers stay text'
+        : ready.win
+        ? 'Claude Code draws no pictures in this terminal: stock Windows Terminal has no kitty graphics (microsoft/terminal#8389), so use a kitty-capable emulator there (Orca), or start Claude Code with CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1 where it is. Answers stay text here'
         : 'Claude Code draws no pictures here (it does in kitty and Ghostty, in iTerm2 3.6+, Rio 0.5.27+ and herdr with CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1, over ssh when TERM names kitty or Ghostty or with that variable; in tmux or screen only with IUI_FORCE=1, in a background session only with IUI_FORCE=1 and CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1; not in WezTerm, Warp, Konsole or others), so answers stay text'
       // In herdr: its version, the terminal it runs in and where that came from (and flip mode).
       const herdr = S.isHerdr ? `terminal ${herdrText(S.herdrVersion, S.herdrHost, S.herdrClient ? (S.herdrBy === 'front' ? 'front' : 'client') : 'server', isFlipHere(ready))}: ` : ''
@@ -1178,6 +1186,8 @@ export const register: Register = on => {
     else if (!ready.canDraw) {
       const where = ready.isMac
         ? 'kitty, Ghostty and iTerm2 3.6+, and in herdr with /iui setup'
+        : ready.win
+        ? 'a kitty-capable terminal (stock Windows Terminal has no kitty graphics yet)'
         : 'kitty and Ghostty, in herdr with /iui setup, and in Rio with CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1'
       lines.push(`This terminal shows no pictures, so answers stay text. Pictures show in ${where}.`)
     }

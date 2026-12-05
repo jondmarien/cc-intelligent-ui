@@ -12,7 +12,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { chunk, concat, decodeSteps, deflatePiece, fromBase64, headOf, tailOf, toBase64, type Piece, type Rgba } from './png'
-import { delay, cat, exec, nowMs } from './api'
+import { delay, cat, exec, nowMs, write } from './api'
 
 // The source rows herdr places for row k of a picture `height` pixels tall drawn `rows` rows tall.
 export function herdrBand(k: number, height: number, rows: number): { y: number; h: number } {
@@ -162,12 +162,18 @@ async function runSliced<T>($: EngineInterface, steps: Generator<undefined, T, v
 // it, as blit.ts's frames; `out` may be `src`): its size, or null when it
 // fails or `signal` stopped it.
 export async function flipFile(
-  $: EngineInterface, o: { src: string; out: string; rows: number; isPage: boolean; perl: string; signal?: AbortSignal },
+  $: EngineInterface, o: { src: string; out: string; rows: number; isPage: boolean; perl: string; win?: boolean; signal?: AbortSignal },
 ): Promise<{ width: number; height: number } | null> {
   try {
     const { base64 } = await cat($, o.src, { as: 'bytes' })
     const made = await runSliced($, flipSteps(fromBase64(base64), o.rows, o.isPage), o.signal)
     if (!made) return null
+    // Windows has no perl: the hook writes the bytes itself ($.fs.write takes
+    // `{ base64 }`), which is one call and no child.
+    if (o.win) {
+      await write($, o.out, { base64: toBase64(made.png) } as never)
+      return { width: made.width, height: made.tall }
+    }
     const ran = await exec($, [o.perl, '-e', WRITE_PL, o.out], { stdin: toBase64(made.png) })
     return ran.exitCode === 0 ? { width: made.width, height: made.tall } : null
   } catch {

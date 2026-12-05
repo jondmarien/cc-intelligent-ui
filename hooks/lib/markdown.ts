@@ -177,6 +177,10 @@ export function needsRoom(md: string): boolean {
 // The local image paths Markdown names outside code fences.
 const IMAGE = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g
 
+// A Windows path with a drive (`C:\\a\\b.png`, `C:/a/b.png`): its `C:` is no
+// URL scheme, so an image the answer names that way is a file to stage.
+export const isDrivePath = (path: string) => /^[A-Za-z]:[\\/]/.test(path.trim())
+
 export function localImages(md: string): string[] {
   const found: string[] = []
   let open: { char: string; len: number } | null = null
@@ -185,7 +189,7 @@ export function localImages(md: string): string[] {
     if (open) {
       if (m && m[2]![0] === open.char && m[2]!.length >= open.len && line.trim() === m[2]) open = null
     } else if (m) open = { char: m[2]![0]!, len: m[2]!.length }
-    else for (const ref of line.matchAll(IMAGE)) if (!/^[a-z][a-z0-9+.-]*:/i.test(ref[2]!) || /^file:/i.test(ref[2]!)) found.push(ref[2]!)
+    else for (const ref of line.matchAll(IMAGE)) if (!/^[a-z][a-z0-9+.-]*:/i.test(ref[2]!) || /^file:/i.test(ref[2]!) || isDrivePath(ref[2]!)) found.push(ref[2]!)
   }
   return found
 }
@@ -193,8 +197,10 @@ export function localImages(md: string): string[] {
 // Where an image path leads, as the template resolves it: `file://` dropped,
 // `%20` a space, a relative path joined to `base`.
 export function imagePathOf(path: string, base: string): string {
-  const plain = path.trim().replace(/^file:\/\//i, '').replace(/%20/g, ' ')
-  return plain.startsWith('/') ? plain : `${base.replace(/\/+$/, '')}/${plain.replace(/^\.\//, '')}`
+  const plain = path.trim().replace(/^file:\/\//i, '').replace(/%20/g, ' ').replace(/\\/g, '/')
+  // A drive path (`C:/a/b.png`) is absolute, as `/a/b.png` is.
+  if (plain.startsWith('/') || isDrivePath(plain)) return plain
+  return `${base.replace(/\/+$/, '')}/${plain.replace(/^\.\//, '')}`
 }
 
 // A short one-line plain text of some Markdown, for an Image's alt.
