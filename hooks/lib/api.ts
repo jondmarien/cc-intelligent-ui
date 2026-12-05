@@ -141,8 +141,11 @@ export function http($: EngineInterface, url: string, init?: HttpInit) {
   return $.http.fetch(url, init)
 }
 
+// The plugin's folder. Forward slashes on Windows too: Windows takes them in
+// every call, Typst needs them (0.15 refuses a backslash in a virtual path),
+// and the mod's own paths join with `/` (win.ts slashesOf).
 export function pluginRoot($: EngineInterface) {
-  return $.plugin.root
+  return $.plugin.root.replace(/\\/g, '/')
 }
 
 // The engine's own platform (`win32` on Windows): the shell-free way to know
@@ -163,8 +166,10 @@ export function send($: EngineInterface, input: Parameters<EngineInterface['prom
   return $.prompt.submit(input)
 }
 
+// The session's folder, with forward slashes on Windows (as pluginRoot, and
+// because it is the doc JSON's `base`, which Typst reads).
 export function cwd($: EngineInterface) {
-  return $.session.cwd()
+  return $.session.cwd().then(dir => dir.replace(/\\/g, '/'))
 }
 
 export function sid($: EngineInterface) {
