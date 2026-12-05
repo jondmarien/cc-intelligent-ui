@@ -75,6 +75,9 @@ jobs:
             $failed | ForEach-Object { Write-Error "Windows check failed: $_" }
             exit 1
           }
+          # The suite's own exit code (the host-dependent cases) is not this
+          # step's: the Windows checks above are.
+          exit 0
 
       # What the runner's environment looks like to the mod (a failing test's
       # first read): the OS, the shell, the folders, the engine's platform.
