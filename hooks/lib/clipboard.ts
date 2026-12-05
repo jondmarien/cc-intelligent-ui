@@ -187,6 +187,10 @@ export async function clipboardNow($: EngineInterface): Promise<string | null> {
 // manager's copy (exit 1 or 3: a copy all the same); undefined when the read
 // failed (no tool or no bridge, an error, the 2 s timeout).
 export async function clipboardRead($: EngineInterface): Promise<string | null | undefined> {
+  // Windows has no clipboard reader here (no perl, no POSIX tools): the copy
+  // reads Claude Code's own selection, and a pasted image path is read with
+  // PowerShell by the composer (winClipboardNow).
+  if (S.env?.win) return winClipboardNow($)
   const way = S.clipWay
   const argv = S.env?.isMac ? ['/usr/bin/perl', '-e', READ_PL] : way && 'read' in way ? way.read : null
   if (!argv) return undefined
@@ -195,10 +199,27 @@ export async function clipboardRead($: EngineInterface): Promise<string | null |
   return got.exitCode === 0 ? got.stdout : got.exitCode === 1 || got.exitCode === 3 ? null : undefined
 }
 
+// The clipboard's text on Windows, read with PowerShell (Get-Clipboard -Raw:
+// Windows 10 1809 and later, and PowerShell 5.1 is on every Windows 10 and
+// 11). Null for no text; undefined for a read that failed or timed out. A
+// password manager's copy is not marked in a way this can see, so /iui grab
+// reads Claude Code's own selection (a copy the person made in the terminal),
+// not this.
+export async function winClipboardNow($: EngineInterface): Promise<string | null | undefined> {
+  const argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard -Raw']
+  const got = await exec($, argv, { timeoutMs: 3000 }).catch(() => null)
+  if (!got) return undefined
+  if (got.exitCode !== 0) return undefined
+  const text = got.stdout.replace(/\r\n/g, '\n')
+  return text === '' ? null : text
+}
+
 // The watcher's arguments after `clip`: none on macOS (its PerlObjCBridge),
-// the notifier on Linux; null where the changes can not be seen.
+// the notifier on Linux; null where the changes can not be seen (Windows
+// has no clipboard watcher here).
 export function clipWatchArgs(isMac: boolean): string[] | null {
   if (isMac) return []
+  if (S.env?.win) return null
   const way = S.clipWay
   return way && 'watch' in way ? way.watch : null
 }
@@ -210,7 +231,8 @@ export function clipWatchArgs(isMac: boolean): string[] | null {
 export function hintText(o: {
   isMac: boolean; hostOs: string; isRemote: boolean; isOn: boolean; none: boolean; drawn: boolean; running: boolean; way: ClipWay | null
 }): string {
-  if (!o.isMac && o.hostOs !== 'Linux') return 'off (not macOS or Linux)'
+  if (o.hostOs === 'Windows') return o.isRemote ? 'off (ssh)' : 'off (no clipboard watcher on Windows: /iui grab reads the selection)'
+  if (!o.isMac && o.hostOs !== 'Linux') return 'off (not macOS, Linux or Windows)'
   if (o.isRemote) return 'off (ssh)'
   if (!o.isMac && o.way && 'off' in o.way) return `off (${o.way.off})`
   if (!o.isMac && !o.way) return 'off (the clipboard tools are not looked up yet)'

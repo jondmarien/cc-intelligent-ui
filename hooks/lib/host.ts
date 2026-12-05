@@ -16,12 +16,13 @@ import {
   rioConfigDirOf, RIO_DEFAULT_FONT, RIO_OLD_FONT, rioFontOf, rioForcedOf, rioThemeNamesOf, rioThemePath, tomlStringsOf, type CmuxAppearance, type KittyEntries,
 } from './terminals'
 import { firstLine } from './markdown'
+import { winFileNames, winHomeOf, winModeOf, winTermFontOf, winTerminalFontOf } from './win'
 import {
   frontKindOf, herdrClientChanged, herdrClientsOf, herdrHostOf, herdrTickOf, herdrTickPick, isCmuxIn, isFlipHere, isGhosttyHere, isGhosttyIn, isKittyIn, isRioIn, pickHerdrClient,
   ttyNameOf, type HerdrClient, type HerdrTick, type OuterName,
 } from './terminal'
 import { refont } from './frame'
-import { every, nowMs, getenv, exists, cat, exec } from './api'
+import { every, nowMs, getenv, exists, ls, cat, exec } from './api'
 
 // One tty size read: `rows cols xpixel ypixel` (TIOCGWINSZ); exit 1 with no tty.
 export const CELL_SH = `perl -e 'open(T, "</dev/tty") or exit 1; my $w = " " x 8; ioctl(T, ($^O eq "darwin" ? 0x40087468 : 0x5413), $w) or exit 1; print join(" ", unpack("S4", $w))'`
@@ -291,6 +292,48 @@ export async function termFontOf($: EngineInterface, isMac: boolean): Promise<st
   if (font || named) return font || (await installedFamily($, isMac, named)) || named
   if (isMac || S.isRemote) return ''
   return fcFamily($, 'monospace')
+}
+
+// The terminal's font on Windows: Windows Terminal's profile font when its
+// settings can be read (the three places its settings.json is in), else
+// Cascadia Mono or Consolas from the fonts Windows has. `IUI_FONT` is used
+// over ssh only, as everywhere (a local terminal's font is read here).
+export async function winTermFont($: EngineInterface): Promise<string> {
+  const named = ((await getenv($, 'IUI_FONT')) ?? '').trim()
+  S.fontByVar = !!named
+  if (S.isRemote) return named
+  const local = (await winTerminalFace($).catch(() => '')) || (await winInstalledFont($).catch(() => ''))
+  if (local) return local
+  return named
+}
+
+// The font face Windows Terminal draws the profile in use with: its
+// settings.json (the packaged app, its preview, or an unpackaged one), the
+// default profile's own font, else `profiles.defaults`. '' when none of the
+// files can be read (a ConPTY pane in another terminal, a file that is not
+// JSON with comments).
+async function winTerminalFace($: EngineInterface): Promise<string> {
+  const local = winHomeOf((await getenv($, 'USERPROFILE')) ?? '').replace(/\//g, '\\')
+  if (!local) return ''
+  const dirs = [
+    `${local}\\AppData\\Local\\Packages\\Microsoft.WindowsTerminal_8wekyb3d8bbwe\\LocalState`,
+    `${local}\\AppData\\Local\\Packages\\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\\LocalState`,
+    `${local}\\AppData\\Local\\Microsoft\\Windows Terminal`,
+  ]
+  for (const dir of dirs) {
+    const text = await readText($, `${dir.replace(/\\/g, '/')}/settings.json`)
+    if (text === null) continue
+    const face = winTerminalFontOf(jsoncOf(text))
+    if (face) return face
+  }
+  return ''
+}
+
+// A font Windows has, as the name Typst knows it: Cascadia Mono when its file
+// is in %WINDIR%\Fonts, else Consolas. One folder read at each start.
+async function winInstalledFont($: EngineInterface): Promise<string> {
+  const fontsDir = `${((await getenv($, 'WINDIR')) ?? 'C:/Windows').replace(/\\/g, '/').replace(/\/+$/, '')}/Fonts`
+  return winTermFontOf(winFileNames(await ls($, fontsDir).catch(() => [])))
 }
 
 // A family as a fontconfig pattern: its `-`, `:`, `,` and `\` escaped.
@@ -740,12 +783,19 @@ async function readRioMode($: EngineInterface): Promise<HostMode | null> {
   return bg ? { mode: modeOfLuminance(luminanceOf(bg)), source: 'Rio', detail: got.detail } : null
 }
 
-// The OS appearance: macOS, or on Linux the desktop's colour scheme
-// (readLinuxScheme; no preference is light, as GNOME's default is).
+// The OS appearance: macOS, Windows' own light or dark setting, or on Linux
+// the desktop's colour scheme (readLinuxScheme; no preference is light, as
+// GNOME's default is).
 async function readOsMode($: EngineInterface): Promise<HostMode | null> {
   if (S.hostOs === 'Darwin') {
     const got = await exec($, ['defaults', 'read', '-g', 'AppleInterfaceStyle'], { timeoutMs: HOST_CHECK_MS }).catch(() => null)
     return got ? { mode: modeOfMacAppearance(got.exitCode, got.stdout), source: 'macOS' } : null
+  }
+  if (S.hostOs === 'Windows') {
+    // HKCU\…\Themes\Personalize\AppsUseLightTheme: 0 is dark, 1 light (1809+).
+    const got = await exec($, ['reg', 'query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'AppsUseLightTheme'], { timeoutMs: HOST_CHECK_MS }).catch(() => null)
+    const mode = got?.exitCode === 0 ? winModeOf(got.stdout) : null
+    return mode ? { mode, source: 'Windows', detail: 'AppsUseLightTheme' } : null
   }
   if (S.hostOs === 'Linux') {
     const seen = await readLinuxScheme($).catch(() => null)

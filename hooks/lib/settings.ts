@@ -66,11 +66,11 @@ export const TYPST_FALLBACKS = [
   '/home/linuxbrew/.linuxbrew/bin/typst', '~/.linuxbrew/bin/typst',
 ]
 export const NO_TYPST = 'Intelligent UI: install Typst (brew install typst) to see rendered answers'
-// How to install Typst: brew on macOS; on Linux, cargo or a release file
-// (docs/install.md has more ways).
-export const typstHintOf = (isMac: boolean) =>
-  isMac ? 'brew install typst' : 'cargo install --locked typst-cli, or a release from github.com/typst/typst/releases'
-export const noTypstOf = (isMac: boolean) => (isMac ? NO_TYPST : `Intelligent UI: install Typst (${typstHintOf(false)}) to see rendered answers`)
+// How to install Typst: brew or winget on macOS and Windows; on Linux, cargo
+// or a release file (docs/install.md has more ways).
+export const typstHintOf = (isMac: boolean, isWindows = false) =>
+  isMac ? 'brew install typst' : isWindows ? 'winget install --id Typst.Typst, scoop install typst, or a release from github.com/typst/typst/releases' : 'cargo install --locked typst-cli, or a release from github.com/typst/typst/releases'
+export const noTypstOf = (isMac: boolean, isWindows = false) => (isMac ? NO_TYPST : `Intelligent UI: install Typst (${typstHintOf(isMac, isWindows)}) to see rendered answers`)
 // Typst downloads a package it doesn't find under --package-path; a proxy
 // nobody listens on makes that fail at once, so a live block never fetches.
 export const NO_NETWORK = 'http://127.0.0.1:9'

@@ -12,7 +12,7 @@ import { leanDirs, type Env, type LeanFonts } from './state'
 import { FENCE, isTypstInfo } from './markdown'
 import { hashOf } from './draw'
 import { logDebug } from './log'
-import { exists, exec } from './api'
+import { exists, copyFile, exec } from './api'
 
 // The CJK and emoji fonts: large to read, and plain text never needs them.
 export const SKIPPED_FONTS = /emoji|cjk|pingfang|hiragino|gothic|han sans|han serif|yahei|jhenghei|meiryo|malgun|simsun|simhei|wenquanyi|droid sans fallback/i
@@ -112,6 +112,21 @@ export const LEAN_SH = [
   'mv "$t" "$d" 2>/dev/null; rm -rf "$t" "$d/${t##*/}"; [ -d "$d" ]',
 ].join('\n')
 
+// Makes the lean folder on Windows (LEAN_SH's work, with no sh and no link):
+// the same files copied in, with the same names (`<i>-<name>`, so two files
+// of one name do not clash). A folder that is there is kept. True when the
+// folder is there after the copies.
+export async function leanWin($: EngineInterface, dir: string, files: readonly string[]): Promise<boolean> {
+  if (await exists($, dir).catch(() => false)) return true
+  try {
+    for (const [i, file] of files.entries()) await copyFile($, file, `${dir}/${i + 1}-${file.replace(/^.*[\\/]/, '')}`)
+    return true
+  } catch (err) {
+    await logDebug($, `${dir.replace(/\/[^/]*$/, '')}`, `lean fonts: the folder ${dir} was not made: ${err instanceof Error ? err.message : String(err)}`)
+    return false
+  }
+}
+
 // Plain text for the lean set: ASCII only, no live Typst block (its code
 // can name any font or symbol), no image (an image alt has an emoji), no
 // HTML entity or <img>, and no math outside code (a math symbol that the
@@ -174,7 +189,9 @@ async function makeLean($: EngineInterface, env: Env, typst: string, fonts: Lean
     return
   }
   const dir = leanDirOf(env.cache, files)
-  const made = await exec($, ['sh', '-c', LEAN_SH, 'sh', dir, ...files], { timeoutMs: 10000 }).catch(() => null)
+  const made = env.win
+    ? { exitCode: (await leanWin($, dir, files)) ? 0 : 1, stderr: '' }
+    : await exec($, ['sh', '-c', LEAN_SH, 'sh', dir, ...files], { timeoutMs: 10000 }).catch(() => null)
   if (made?.exitCode !== 0) {
     await logDebug($, env.cache, `lean fonts: the folder ${dir} was not made:\n${made?.stderr ?? ''}`)
     return

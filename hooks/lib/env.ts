@@ -10,17 +10,18 @@ import { DEFAULT_METRICS, refresh, S, settingsSet, type Env } from './state'
 import { OSC11_TRIES, resolveMode, settingOf } from './mode'
 import { isItermIn } from './terminals'
 import { canDrawIn, inlineOf, isHerdrIn, isSet, needsSetup } from './terminal'
-import { claudeTmpOf } from './images'
+import { claudeTmpOf, claudeTmpWin } from './images'
 import { applyTheme } from './themes'
 import { parseEditor } from './open'
 import { registerCommand } from './command'
-import { osc11Due, readHerdrClient, readHostMode, setOuter, termFontOf, watchHost } from './host'
+import { osc11Due, readHerdrClient, readHostMode, setOuter, termFontOf, watchHost, winTermFont } from './host'
 import { readFrame, refontAfterStart, setFrame, watchFrame } from './frame'
 import { offerSetup } from './setup'
 import { findClipWay } from './clipboard'
-import { findTypst, measureFonts } from './typst'
+import { USED_OF, findTypst, findTypstWin, measureFonts } from './typst'
 import { checkUpdates } from './updates'
-import { cfgs, getenv, ls, stat, pluginRoot, exec, cwd, ver, load, toast } from './api'
+import { isWindowsOs, osOf, winBaseOf, winCacheOf, winHomeOf } from './win'
+import { cfgs, getenv, ls, stat, pluginRoot, platform, cat, exec, cwd, ver, load, toast, write, unlink } from './api'
 
 // The `isOn` atom, which setUp turns off when the stored setting says so (a
 // copy of its own: see state.ts).
@@ -34,16 +35,94 @@ const isOn = atom({ plugin: 'cc-intelligent-ui', key: 'isOn' } as const, true)
 // that folder on the fourth line).
 export const CACHE_SH = `d="\${TMPDIR:-/tmp}"; d="\${d%/}/cc-intelligent-ui-$(id -u)"; g="\${XDG_CACHE_HOME:-$HOME/.cache}/cc-intelligent-ui/designs"; mkdir "$d" 2>/dev/null; [ ! -L "$d" ] && [ -d "$d" ] && [ -O "$d" ] && chmod 700 "$d" && { find "$d" -mindepth 1 -maxdepth 1 -type d -mtime +2 ! -name pkg-cache -exec rm -rf {} + 2>/dev/null; mkdir -p "$g" 2>/dev/null && find "$g" -type f -mtime +${DESIGNS_KEPT_DAYS} -delete 2>/dev/null; printf '%s\\n%s\\n%s\\n' "$d" "$(uname -s)" "$g"; } || printf '\\n%s\\n\\n%s\\n' "$(uname -s)" "$d"`
 
+// The cache on Windows, where there is no sh: its folders (winCacheOf), and
+// a sweep of what no session read for 2 days (a folder is kept by its own
+// mtime, or by the marker of its last use: USED_OF, typst.ts) and of the
+// design files not read for DESIGNS_KEPT_DAYS. A folder that is a link, or
+// that can not be made, gives no cache (nothing is drawn), as on macOS and
+// Linux.
+export const WIN_SWEEP_DAYS = 2
+export async function cacheWin($: EngineInterface): Promise<{ cache: string; designs: string; problem: string }> {
+  const base = winBaseOf({
+    localAppdata: (await getenv($, 'LOCALAPPDATA').catch(() => undefined)) ?? '',
+    temp: (await getenv($, 'TEMP').catch(() => undefined)) ?? '',
+    userProfile: (await getenv($, 'USERPROFILE').catch(() => undefined)) ?? '',
+  })
+  const dirs = winCacheOf(base)
+  if (!dirs) return { cache: '', designs: '', problem: 'neither %LOCALAPPDATA%, %TEMP% nor %USERPROFILE% is set' }
+  const { cache, designs } = dirs
+  const made = await write($, `${cache}/.keep`, '').then(() => true, () => false)
+  const folder = made ? await stat($, cache).catch(() => null) : null
+  if (!folder || folder.kind !== 'dir' || folder.isLink) return { cache: '', designs, problem: `the cache folder ${cache} is a link, not a folder, or not yours` }
+  await sweepWin($, cache, designs)
+  return { cache, designs, problem: '' }
+}
+
+// The sweep on Windows, once a session: key folders and font folders not used
+// for 2 days go, and design files not read for DESIGNS_KEPT_DAYS.
+export async function sweepWin($: EngineInterface, cache: string, designs: string) {
+  const now = Date.now()
+  const old = (ms: number, days: number) => Number.isFinite(ms) && now - ms > days * 86400000
+  for (const entry of await ls($, cache).catch(() => [])) {
+    if (entry.kind !== 'dir' || entry.name === 'pkg-cache') continue
+    const dir = `${cache}/${entry.name}`
+    const marker = await cat($, `${dir}/${USED_OF}`).catch(() => '')
+    const used = Number(marker)
+    const at = Number.isFinite(used) && used > 0 ? used : entry.mtimeMs
+    if (old(at, WIN_SWEEP_DAYS)) await removeTreeWin($, dir).catch(() => undefined)
+  }
+  for (const entry of await ls($, designs).catch(() => [])) {
+    if (entry.kind === 'dir') {
+      const dir = `${designs}/${entry.name}`
+      if (old(entry.mtimeMs, DESIGNS_KEPT_DAYS)) await removeTreeWin($, dir).catch(() => undefined)
+      else for (const file of await ls($, dir).catch(() => [])) {
+        if (file.kind === 'file' && old(file.mtimeMs, DESIGNS_KEPT_DAYS)) await unlink($, `${dir}/${file.name}`).catch(() => undefined)
+      }
+    } else if (entry.kind === 'file' && old(entry.mtimeMs, DESIGNS_KEPT_DAYS)) await unlink($, `${designs}/${entry.name}`).catch(() => undefined)
+  }
+}
+
+// A folder and what it holds, removed: its files, then its folders from the
+// deepest. A file another process holds is left (and its folder with it).
+async function removeTreeWin($: EngineInterface, dir: string) {
+  const files: string[] = []
+  const dirs: string[] = []
+  const walk = async (path: string) => {
+    dirs.push(path)
+    for (const entry of await ls($, path).catch(() => [])) {
+      if (entry.kind === 'dir') await walk(`${path}/${entry.name}`)
+      else files.push(`${path}/${entry.name}`)
+    }
+  }
+  await walk(dir)
+  for (const file of files) await unlink($, file).catch(() => undefined)
+  for (const each of dirs.reverse()) await unlink($, each).catch(() => undefined)
+}
+
 // Once per load: the cache folder, Typst, the terminal and its font, the
 // theme, the cell. A failed setup is tried again on the next call.
 export function setUp($: EngineInterface): Promise<Env> {
   S.envLoading ??= (async () => {
     await registerCommand($)
-    const made = await exec($, ['sh', '-c', CACHE_SH]).catch(() => null)
-    const [made1 = '', os = '', made3 = '', refused = ''] = (made?.stdout ?? '').split('\n')
+    // The platform first (the engine's own name: `win32` on Windows, where
+    // there may be no sh to run `uname`). Elsewhere the OS comes from the
+    // cache script's `uname -s`, as before.
+    const info = await platform($).catch(() => null)
+    const isWindows = isWindowsOs(osOf({ platform: info?.platform }))
+    const made = isWindows ? null : await exec($, ['sh', '-c', CACHE_SH]).catch(() => null)
+    const [made1 = '', uname = '', made3 = '', refused = ''] = (made?.stdout ?? '').split('\n')
+    const hostOs = isWindows ? 'Windows' : osOf({ uname })
+    let cache = made1.trim()
+    let designs = made3.trim()
+    let refusedCache = cache ? '' : refused.trim() ? `the cache folder ${refused.trim()} is a link, not a folder, or not yours` : 'the cache folder could not be made'
+    if (isWindows) {
+      const win = await cacheWin($)
+      cache = win.cache
+      designs = win.designs
+      refusedCache = win.problem
+    }
     // No private cache folder: nothing is drawn (no shared folder instead).
-    const cache = made1.trim()
-    S.cacheProblem = cache ? '' : refused.trim() ? `the cache folder ${refused.trim()} is a link, not a folder, or not yours` : 'the cache folder could not be made'
+    S.cacheProblem = cache ? '' : refusedCache ? refusedCache : 'the cache folder could not be made'
     // The key folders on disk now: a key found here is read back at once.
     const listed = cache ? await ls($, cache).catch(() => []) : []
     S.onDisk = new Set(listed.filter(entry => entry.kind === 'dir' && entry.name !== 'pkg-cache').map(entry => entry.name))
@@ -67,7 +146,7 @@ export function setUp($: EngineInterface): Promise<Env> {
     const raw = rows.find(row => row.key === 'theme')?.value
     S.settingRaw = typeof raw === 'string' ? raw : ''
     S.setting = settingOf(raw)
-    S.hostOs = os.trim()
+    S.hostOs = hostOs
     S.termProgram = program
     S.termName = term
     S.isHerdr = isHerdrIn({ program, herdrEnv: await getenv($, 'HERDR_ENV') })
@@ -135,24 +214,30 @@ export function setUp($: EngineInterface): Promise<Env> {
       watchHost($)
       await update($, isOn, () => false).catch(() => undefined)
     }
-    const isMac = os.trim() === 'Darwin'
+    const isMac = hostOs === 'Darwin'
     // Linux, on this computer: the clipboard tools, for the copy.
     if (S.hostOs === 'Linux' && !ssh) void findClipWay($).catch(() => undefined)
     setFrame(await readFrame($))
     if (canDraw) watchFrame($)
-    const typst = await findTypst($)
+    // Windows has no sh or perl to ask: `where typst`, then the folders of
+    // its installers. Elsewhere the login shell's PATH, then TYPST_FALLBACKS.
+    const typst = isWindows ? await findTypstWin($) : await findTypst($)
     if (S.cacheProblem && terminalDraws) {
       try {
         toast($, `Intelligent UI: no pictures, ${S.cacheProblem} (see /iui details)`, { timeoutMs: 8000 })
       } catch {}
     } else if (!typst) {
       try {
-        toast($, noTypstOf(isMac), { timeoutMs: 8000 })
+        toast($, noTypstOf(isMac, isWindows), { timeoutMs: 8000 })
       } catch {}
     }
-    const termFont = await termFontOf($, isMac).catch(() => '')
-    const home = (await getenv($, 'HOME')) ?? ''
-    const designs = made3.trim() || (home ? `${home}/.cache/cc-intelligent-ui/designs` : cache ? `${cache}/designs` : '')
+    // Windows: the terminal's font from its own settings (Windows Terminal's
+    // profile), else Cascadia Mono or Consolas; over ssh, IUI_FONT only.
+    const termFont = isWindows ? await winTermFont($).catch(() => '') : await termFontOf($, isMac).catch(() => '')
+    const home = isWindows
+      ? winHomeOf((await getenv($, 'USERPROFILE')) ?? '') || (await getenv($, 'HOME')) || ''
+      : (await getenv($, 'HOME')) ?? ''
+    designs ||= home ? `${home}/.cache/cc-intelligent-ui/designs` : cache ? `${cache}/designs` : ''
     const stored = await load($, 'theme-name').catch(() => undefined)
     const wanted = typeof stored === 'string' && stored ? stored : DEFAULT_THEME
     const applied = await applyTheme($, root, home, wanted).catch(() => null)
@@ -171,16 +256,23 @@ export function setUp($: EngineInterface): Promise<Env> {
       cwd: await cwd($).catch(() => '/'),
       root,
       isMac,
+      ...(isWindows ? { win: true } : {}),
       stamp: String(template?.mtimeMs ?? 0),
       home,
-      claudeTmp: claudeTmpOf({
-        tmpdir: (await getenv($, 'CLAUDE_CODE_TMPDIR')) || undefined,
-        uid: await exec($, ['id', '-u']).then(r => (r.exitCode === 0 ? r.stdout : ''), () => ''),
-        isMac,
-      }),
+      claudeTmp: isWindows
+        ? claudeTmpWin({
+          temp: (await getenv($, 'TEMP')) || undefined,
+          tmpdir: (await getenv($, 'CLAUDE_CODE_TMPDIR')) || undefined,
+          localAppdata: (await getenv($, 'LOCALAPPDATA')) || undefined,
+        })
+        : claudeTmpOf({
+          tmpdir: (await getenv($, 'CLAUDE_CODE_TMPDIR')) || undefined,
+          uid: await exec($, ['id', '-u']).then(r => (r.exitCode === 0 ? r.stdout : ''), () => ''),
+          isMac,
+        }),
       termFont,
       designs,
-      metrics: typst && cache ? await measureFonts($, typst, root, cache, termFont, S.look?.dir ?? `${root}/render/themes/${BASE_THEME}`) : DEFAULT_METRICS,
+      metrics: typst && cache ? await measureFonts($, typst, root, cache, termFont, S.look?.dir ?? `${root}/render/themes/${BASE_THEME}`, isWindows) : DEFAULT_METRICS,
     }
     refresh($)
     refontAfterStart($)

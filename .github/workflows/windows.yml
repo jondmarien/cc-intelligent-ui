@@ -1,0 +1,102 @@
+name: Windows
+
+# The plugin's tests and the Windows installer on a real Windows runner: the
+# hooks' Windows paths and stages, the PowerShell installer, and the type
+# check of hooks/ (claude plugin validate compiles the hooks module).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Claude Code's binary carries `claude plugin test` and `claude plugin
+      # validate` (the type check of the hooks module). Windows has its own
+      # package: @anthropic-ai/claude-code-win32-x64 (or -arm64).
+      - name: Install Claude Code
+        shell: pwsh
+        run: |
+          npm install --no-save --no-audit --no-fund @anthropic-ai/claude-code@latest
+          $bin = Join-Path $PWD 'node_modules\.bin'
+          "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Get-Command claude | Select-Object -ExpandProperty Source
+          claude --version
+
+      # The tests: every tests/*.test.ts, in a child of the claude binary (an
+      # environment like the one the mod's hooks run in), on Windows.
+      - name: Tests
+        shell: pwsh
+        run: claude plugin test .
+
+      # The hooks module and the manifest: the validator compiles hooks/ (a
+      # type error fails it) and reads the footprint.
+      - name: Validate
+        shell: pwsh
+        run: claude plugin validate .
+
+      # The footprint gate: the calls line the validator prints is whole (the
+      # same check as on macOS and Linux).
+      - name: Footprint
+        shell: pwsh
+        run: |
+          $report = claude plugin validate . 2>&1 | Out-String
+          if ($report -match '\[\+\d+ chars?\]') { Write-Error 'the validator cut its note'; exit 1 }
+          $calls = ($report -split "`n" | Where-Object { $_ -match 'register\.tsx calls: ' } | Select-Object -First 1)
+          if (-not $calls) { Write-Error 'no register.tsx calls line'; exit 1 }
+          $length = ($calls -replace '^.*?calls: ', '').Length
+          Write-Host "the calls line is $length characters"
+          if ($length -gt 850) { Write-Error "the calls line is $length characters, over 850"; exit 1 }
+
+      # The PowerShell installer: its syntax, its digests, and its steps in a
+      # sandbox (a fake claude, a HOME of its own). The script is run by the
+      # PowerShell that comes with Windows (5.1) and by pwsh 7.
+      - name: Installer (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $errors = $null; $tokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\site\install.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+          Write-Host 'site/install.ps1 parses in Windows PowerShell 5.1'
+
+      - name: Installer (pwsh 7, sandbox)
+        shell: pwsh
+        run: sh ./tests/install-ps-test.sh
+
+      - name: Install Typst
+        shell: pwsh
+        run: |
+          # The real Typst: tests/stage-win-test.sh compiles the Windows layout.
+          $zip = Join-Path $env:RUNNER_TEMP 'typst.zip'
+          Invoke-WebRequest -Uri 'https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip' -OutFile $zip -UseBasicParsing
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'typst') -Force
+          $exe = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'typst') -Recurse -Filter typst.exe | Select-Object -First 1
+          Split-Path $exe.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: The Windows layout of a compile (real Typst)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command python -ErrorAction SilentlyContinue)) { Write-Host 'no python: skipped'; exit 0 }
+          sh ./tests/stage-win-test.sh
+
+      # The shell tests of the mod, where sh is there (Git for Windows is on the
+      # runner): the cache sweep, the root, the fill root and the installer.
+      - name: Shell tests (Git for Windows)
+        shell: pwsh
+        run: |
+          $sh = 'C:\Program Files\Git\bin\sh.exe'
+          if (-not (Test-Path $sh)) { Write-Host 'no Git for Windows sh: the shell tests are skipped'; exit 0 }
+          & $sh tests/cache-sh-test.sh
+          if ($LASTEXITCODE -ne 0) { exit 1 }

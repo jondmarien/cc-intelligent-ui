@@ -64,6 +64,9 @@ export type Env = {
   cwd: string
   root: string
   isMac: boolean
+  // Windows: the staging, the cache and the terminal work without sh, perl
+  // and ln (typst.ts, env.ts, frame.ts). Absent on macOS and Linux.
+  win?: boolean
   stamp: string
   home: string
   // Claude Code's temp folder of this user (claudeTmpOf; '' when not known).

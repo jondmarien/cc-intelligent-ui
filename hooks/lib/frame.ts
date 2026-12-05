@@ -97,6 +97,10 @@ const viewNow = (): View | null => (S.viewColumns === null ? null : { columns: S
 // One read of the tty size as a Frame; null when it fails (no tty, no
 // pixels).
 export async function readFrame($: EngineInterface): Promise<Frame | null> {
+  // Windows has no /dev/tty and no perl ioctl: no tty read (a ConPTY reports
+  // no cell in pixels anyway). The viewport's columns with DEFAULT_CELL make
+  // the Frame, and a resize follows from the viewport alone.
+  if (S.env?.win || S.hostOs === 'Windows') return null
   const tty = await exec($, ['sh', '-c', CELL_SH], { timeoutMs: 5000 }).catch(() => null)
   return tty?.exitCode === 0 ? frameOfLine(tty.stdout) : null
 }
@@ -227,6 +231,9 @@ export const WATCH_RESTART_MS = 1000
 // the next call that wants it; until then a viewport change still reads
 // the tty once it is quiet. True when a child was started.
 export function watchFrame($: EngineInterface, clip?: ((count: number | null, first: boolean) => void) | null): boolean {
+  // Windows has no perl: no watcher, and the viewport's changes settle the
+  // Frame (frameFor). True means no child started.
+  if (S.env?.win || S.hostOs === 'Windows') return false
   if (clip !== undefined) clipTo = clip
   const isClip = !!clipTo
   // Nothing to change: the child runs as wanted, or none runs (setUp did

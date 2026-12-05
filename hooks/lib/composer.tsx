@@ -20,7 +20,7 @@ import { shownFor } from './frame'
 import { hashOf } from './draw'
 import { FILL_SH, fillCall, logDebug } from './typst'
 import { isFlipHere } from './terminal'
-import { delay, stat, write, exec, sid, uiResolve } from './api'
+import { delay, copyFile, stat, write, exec, sid, uiResolve } from './api'
 
 export type BandInput = RenderInput<'AbovePrompt', 'terminal'>
 export type RowInput = RenderInput<'UserMessage' | 'ToolUse', 'terminal'>
@@ -287,6 +287,23 @@ function filledOf($: EngineInterface, ready: Env, p: Picture, box: PixelBox, cel
   return undefined
 }
 
+// The root of a fill on Windows (FILL_SH's work, with no sh and no link):
+// fill.typ copied in and the pasted file copied to image.png, a .png file
+// (not a link: Windows makes none without Developer Mode). Null when a copy
+// failed (the caller logs it).
+async function stageFillWin($: EngineInterface, ready: Env, run: string, file: string): Promise<{ exitCode: number; stderr: string } | null> {
+  if (!/\.png$/i.test(file)) return { exitCode: 1, stderr: `${file} is not a .png file` }
+  const isFile = await stat($, file).catch(() => null)
+  if (isFile?.kind !== 'file' || isFile.isLink) return { exitCode: 1, stderr: `${file} is not a .png file` }
+  try {
+    await copyFile($, `${ready.root}/render/fill.typ`, `${run}/fill.typ`)
+    await copyFile($, file, `${run}/image.png`)
+    return { exitCode: 0, stderr: '' }
+  } catch (err) {
+    return { exitCode: 1, stderr: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 // Makes the filled copy with Typst (a part file moved to image.png once
 // whole, as a convert), in a root of its own (FILL_SH: fill.typ and a link
 // to the pasted file, removed after). One made in an earlier load is used
@@ -301,9 +318,9 @@ async function makeFilled($: EngineInterface, ready: Env, p: Picture, box: Pixel
   const run = `${dir}/r-${Math.random().toString(36).slice(2, 10)}`
   // The part file is in the run folder: another load's fill of the key has its own.
   const part = `${run}/image.part.png`
-  const staged = await exec($, ['sh', '-c', FILL_SH, 'sh', run, ready.root, p.file], { timeoutMs: 10000 }).catch(() => null)
+  const staged = S.env?.win ? await stageFillWin($, ready, run, p.file) : await exec($, ['sh', '-c', FILL_SH, 'sh', run, ready.root, p.file], { timeoutMs: 10000 }).catch(() => null)
   if (staged?.exitCode !== 0) {
-    await logDebug($, ready.cache, `fill ${p.file}: the root ${run} could not be made: ${staged?.stderr ?? 'sh did not run'}`)
+    await logDebug($, ready.cache, `fill ${p.file}: the root ${run} could not be made: ${staged?.stderr ?? (S.env?.win ? '' : 'sh did not run')}`)
     return null
   }
   try {

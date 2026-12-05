@@ -9,6 +9,7 @@ import type { EngineInterface } from 'claude-code'
 import { exec } from './api'
 import { EXTS } from './links'
 import { S } from './state'
+import { WIN_OPENER, whereOf, winDetachOf } from './win'
 import type { Target } from './targets'
 
 // How long the program that opens a target may run (it is killed after).
@@ -21,6 +22,12 @@ export const DETACH_SH = '"$@" </dev/null >/dev/null 2>&1 & p=$!; i=0; while kil
 export function detachedArgv(argv: readonly string[]): string[] {
   return ['sh', '-c', DETACH_SH, 'sh', ...argv]
 }
+
+// The argv that runs an opener on Windows: `start /b` returns at once, so a
+// click never waits for the program (winDetachOf). Null when an argument can
+// not be passed through cmd.exe, which the caller treats as an open that
+// failed (the path is copied instead).
+export const detachedWin = (argv: readonly string[]) => winDetachOf(argv)
 
 // How an editor takes a line and a column: `-g path:line:column` (goto),
 // `path:line:column` (suffix) or `--line N --column M path` (flags).
@@ -129,24 +136,27 @@ export const opensPlain = (path: string) => PLAIN_EXTS.has(extOf(path))
 
 // The system app's argv for a file: a picture or PDF in its viewer; text
 // or code in the text editor on macOS (`open -t`), with xdg-open on Linux
-// when it is in PLAIN_EXTS. Null for any other file (it copies).
-function appArgv(path: string, isMac: boolean): string[] | null {
+// (Windows: FileProtocolHandler, in the file's own app) when it is in
+// PLAIN_EXTS. Null for any other file (it copies).
+function appArgv(path: string, isMac: boolean, isWindows = false): string[] | null {
   const ext = extOf(path)
-  if (VIEW_EXTS.has(ext)) return [isMac ? 'open' : 'xdg-open', path]
+  if (VIEW_EXTS.has(ext)) return isWindows ? [...WIN_OPENER, path] : [isMac ? 'open' : 'xdg-open', path]
   if (isMac) return TEXT_EXTS.has(ext) ? ['open', '-t', path] : null
+  if (isWindows) return PLAIN_EXTS.has(ext) ? [...WIN_OPENER, path] : null
   return PLAIN_EXTS.has(ext) ? ['xdg-open', path] : null
 }
 
 // The argv that opens a target: a web link with the system's opener (`open`
-// on macOS, `xdg-open` on Linux), a file with `use` (the system app: with no
-// line, and only the types of appArgv). Null for a command, code or a file
-// the system app does not open (those copy).
-export function openArgv(target: Target, o: { isMac: boolean; use: Use }): string[] | null {
-  const opener = o.isMac ? 'open' : 'xdg-open'
-  if (target.kind === 'web') return [opener, target.href]
+// on macOS, `xdg-open` on Linux, FileProtocolHandler on Windows), a file with
+// `use` (the system app: with no line, and only the types of appArgv). Null
+// for a command, code or a file the system app does not open (those copy).
+export function openArgv(target: Target, o: { isMac: boolean; isWindows?: boolean; use: Use }): string[] | null {
+  const opener = o.isWindows ? WIN_OPENER[0]! : o.isMac ? 'open' : 'xdg-open'
+  const open = (path: string) => (o.isWindows ? [...WIN_OPENER, path] : [opener, path])
+  if (target.kind === 'web') return open(target.href)
   if (target.kind !== 'file') return null
   const { use } = o
-  if (use.kind === 'app') return appArgv(target.path, o.isMac)
+  if (use.kind === 'app') return appArgv(target.path, o.isMac, o.isWindows)
   if (use.kind === 'command') return commandArgv(use.words, use.bin, target)
   const form = EDITORS.find(([name]) => name === use.name)?.[1] ?? 'suffix'
   return knownArgv(form, use.bin, target)
@@ -167,7 +177,8 @@ export function openedText(target: Target, use: Use): string {
 
 // ---- The PATH ---------------------------------------------------------------
 
-// A name the lookup takes: a plain program name (no path, no option).
+// A name the lookup takes: a plain program name (no path, no option). A
+// Windows name may end in `.exe` (where takes it as it is).
 const NAME = /^\w[\w.+-]*$/
 // Prints `name path` for each of its arguments that `command -v` finds.
 const LOOKUP_SH = 'for c in "$@"; do p=$(command -v "$c" 2>/dev/null) && echo "$c $p"; done; :'
@@ -175,9 +186,17 @@ const LOOKUP_SH = 'for c in "$@"; do p=$(command -v "$c" 2>/dev/null) && echo "$
 // The paths of programs on the PATH by name ('' none, also for a name that
 // is not plain), with no cache: the login shell's PATH first (`sh -lc`),
 // then sh's own for those not found. Only an absolute path counts. The
-// names go to the shell as arguments.
+// names go to the shell as arguments. On Windows `where` names them (Windows
+// paths, an .exe before a shim), in one call.
 export async function pathsOf($: EngineInterface, names: readonly string[]): Promise<Map<string, string>> {
   const found = new Map(names.map(name => [name, ''] as [string, string]))
+  if (S.env?.win) {
+    const wanted = names.filter(name => NAME.test(name))
+    if (!wanted.length) return found
+    const got = await exec($, ['where', ...wanted], { timeoutMs: 5000 }).catch(() => null)
+    if (got?.exitCode === 0 || got?.stdout) for (const [name, path] of whereOf(got.stdout, wanted)) found.set(name, path)
+    return found
+  }
   for (const flag of ['-lc', '-c']) {
     const left = names.filter(name => !found.get(name) && NAME.test(name))
     if (!left.length) break

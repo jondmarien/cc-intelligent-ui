@@ -6,7 +6,7 @@
 
 - Claude Code 2.1.298 or later (tested on 2.1.307)
 - [Typst](https://typst.app) 0.15 (tested on 0.15.1)
-- macOS (tested), or Linux with X11 or Wayland (tested on Ubuntu 24.04 with GNOME). Refer to [Linux](#linux).
+- macOS (tested), Linux with X11 or Wayland (tested on Ubuntu 24.04 with GNOME), or Windows 10 or 11, natively (no WSL). Refer to [Linux](#linux) and [Windows](#windows).
 - A terminal where Claude Code can show pictures. Refer to [Terminals](#terminals).
 
 ## Terminals
@@ -15,6 +15,7 @@
 - **iTerm2 3.6+ (macOS, 3.7.5 tested):** needs [the setup line](#the-setup-line). The first time the mod runs in iTerm2, it asks to add it. Say yes, close the tab, and start Claude Code in a new iTerm2 tab.
 - **herdr (0.9.5 tested, in Ghostty and iTerm2):** needs the setup line too, asked for the same way. Then start Claude Code in a new herdr pane. herdr must run in a terminal that shows kitty pictures (kitty, Ghostty or iTerm2 3.6+). Refer to [herdr](#herdr).
 - **Rio 0.5.27+ (not tested):** set `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` before you start Claude Code. Runs on macOS and Linux.
+- **Windows with a kitty-capable terminal (Orca and others):** stock Windows Terminal has no kitty graphics yet ([microsoft/terminal#8389](https://github.com/microsoft/terminal/issues/8389), open since 2020). In a terminal that draws them (Orca draws kitty placeholders since 1.4.x), set `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` and `IUI_FORCE=1` before you start Claude Code; Claude Code does not know that terminal by itself. Elsewhere on Windows you see the normal text. Refer to [Windows](#windows).
 - **ssh:** works when your local terminal is kitty or Ghostty (`TERM` must come through ssh), or when you set `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` on the remote computer. Pictures go as data, so a page over 4096 pixels on a side or over 2 MiB shows as text, and an image that large does not show.
 - **tmux and screen:** no pictures. Claude Code does not send pictures through them, even with the variable set. Set `IUI_FORCE=1` to try anyway.
 - **`IUI_INLINE`:** `IUI_INLINE=1` sends pictures as data, as over ssh; `IUI_INLINE=0` makes the terminal read the files, also over ssh. With no value, the mod sends data only over ssh (`SSH_CONNECTION` or `SSH_TTY`).
@@ -23,7 +24,7 @@
   - `export IUI_MODE=dark`: `light` or `dark`, for Claude Code's `auto` theme.
   - The mod uses them only where it cannot read the terminal. On your own computer, the terminal's settings win. `/iui details` shows `terminal font JetBrains Mono (IUI_FONT)` and `mode dark (auto, from IUI_MODE)`.
 - **Warp and WezTerm (not yet):** they do not draw kitty pictures with Unicode placeholders. Support comes when [warpdotdev/warp#16312](https://github.com/warpdotdev/warp/pull/16312) and [wezterm/wezterm#7924](https://github.com/wezterm/wezterm/pull/7924) are merged.
-- **Not supported:** Konsole (no Unicode placeholders), Alacritty, Terminal.app, Windows Terminal, GNOME Terminal and other VTE terminals, foot, VS Code, Tabby, Hyper and JetBrains terminals (no kitty pictures).
+- **Not supported:** Konsole (no Unicode placeholders), Alacritty, Terminal.app, Windows Terminal (no kitty graphics), GNOME Terminal and other VTE terminals, foot, VS Code, Tabby, Hyper and JetBrains terminals (no kitty pictures).
 - **Background sessions** (agent view, forks, `claude attach`): no pictures by default. A background session has the variables of the daemon, not of your terminal. A background session runs with `TERM=xterm-256color`, so Claude Code draws pictures there only with `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1`. Set it and `IUI_FORCE=1` where the daemon starts (the first `claude --bg` or `claude agents` starts it, and a running daemon keeps its variables: `claude daemon stop --any` stops it). When the terminal is on another computer, also set `IUI_INLINE=1` (the daemon has no `SSH_CONNECTION`).
 
 Where pictures cannot show, you see the normal text. `/iui details` tells you why.
@@ -75,7 +76,13 @@ In a shell, on macOS or Linux:
 curl -fsSL https://intelligentui.art/install.sh | bash
 ```
 
-Or download the script, read it, and run `bash install.sh`. The source is [`site/install.sh`](../site/install.sh). When it is done, restart Claude Code or type `/reload-plugins`. To update, run it again: steps that are already done change nothing.
+On Windows, in PowerShell (5.1 or later, which Windows 10 and 11 have):
+
+```powershell
+irm https://intelligentui.art/install.ps1 | iex
+```
+
+Or download the script, read it, and run `bash install.sh` (or `powershell -ExecutionPolicy Bypass -File install.ps1`). The sources are [`site/install.sh`](../site/install.sh) and [`site/install.ps1`](../site/install.ps1). When it is done, restart Claude Code or type `/reload-plugins`. To update, run it again: steps that are already done change nothing.
 
 What it does:
 
@@ -91,6 +98,8 @@ What it does:
 - `IUI_NO_TYPST=1`: skip step 2. The script does not look for Typst and downloads nothing.
 - `IUI_NO_AUTO_UPDATE=1`: skip step 4. `settings.json` does not change.
 - `IUI_NO_SHELL_SETUP=1`: skip step 5. No shell start file changes.
+
+On Windows, `site/install.ps1` does steps 1 to 4 (no step 5: Windows has no setup line). Its options are the switches `-NoTypst` and `-NoAutoUpdate`, or the same two environment variables (`IUI_NO_TYPST=1`, `IUI_NO_AUTO_UPDATE=1`). It never needs administrator rights: Typst goes in `%LOCALAPPDATA%\cc-intelligent-ui\bin`, and it runs no downloaded code except the Typst program it checked.
 
 For example: `curl -fsSL https://intelligentui.art/install.sh | IUI_NO_TYPST=1 bash`.
 
@@ -186,6 +195,43 @@ What was installed or updated, where Typst is, the state of auto-update and of t
    Answer `y` to add the marketplace, then press Enter to install for your user. The mod starts at once, with no restart. From a shell: `claude plugin install cc-intelligent-ui --marketplace razorback16/cc-intelligent-ui`.
 3. [Turn on auto-update](#turn-on-auto-update) to get each new version.
 4. In iTerm2 or herdr, say yes when the mod asks to add [the setup line](#the-setup-line), or run `/iui setup`.
+
+## Windows
+
+The mod works on Windows 10 and 11, with Claude Code for Windows, running natively (not in WSL). Git for Windows is not needed: where macOS and Linux use `sh`, `perl` and links, Windows uses Claude Code's own file calls, and native Windows programs (`where`, `reg`, PowerShell).
+
+- **Typst.** `winget install --id Typst.Typst` or `scoop install typst`, or let the install script put it in `%LOCALAPPDATA%\cc-intelligent-ui\bin`. The mod finds it with `where typst`, then in `%LOCALAPPDATA%\cc-intelligent-ui\bin`, winget's links, `scoop\shims`, `~\.cargo\bin` and `%LOCALAPPDATA%\Programs\typst`.
+- **The cache.** `%LOCALAPPDATA%\cc-intelligent-ui\cache` (or `%TEMP%`, or your home, when `%LOCALAPPDATA%` is not set), and the designs in `%LOCALAPPDATA%\cc-intelligent-ui\designs`. The folder is a short one so that a staged compile stays under Windows' 260-character limit (MAX_PATH); a path that passes it is named in `debug.log`.
+- **The root of a compile.** Typst 0.15 reads paths in its root as `/a/b` and refuses a drive letter there (a `C:` is an error: "path contains invalid component"), so a Windows path `C:\a\b.png` is `/c/a/b.png` in the root, and the root holds `<run>\c\a\b.png`. Nothing uses `ln -s` (Windows makes no link without Developer Mode or an administrator), so the template, the themes, the answer and its images are copied; the run folder goes when the compile ends.
+- **Fonts.** The theme's font list is the macOS one, so on Windows Segoe UI and Arial come after it for text, and Consolas and Courier New for code. The terminal font is read from Windows Terminal's `settings.json` when it is there (the packaged app, its preview, or an unpacked one); else Cascadia Mono, else Consolas. `TYPST_FONT_PATHS` takes `;` on Windows, as Typst does.
+- **The terminal size.** A ConPTY reports no cell in pixels, so pictures are sized from the terminal's columns and an 8 x 16 pixel cell (`DEFAULT_CELL`), and a resize follows the columns Claude Code reports. `/iui size` changes the size by hand.
+- **Links and files.** A click on a link opens it with `rundll32 url.dll,FileProtocolHandler` (or the editor of `/iui editor`); a file whose type would run when opened (`.ps1`, `.bat`, `.cmd`, …) is only copied, as on macOS and Linux.
+- **Light or dark.** Claude Code's `auto` follows `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` when nothing else is read.
+- **The clipboard.** There is no clipboard watcher on Windows (no `/iui grab` toast); `/iui grab` copies the selection you made with the mouse, and a pasted image path (`C:\…\shot.png`, as Explorer's Copy as path gives it) shows its preview.
+- **`/iui setup`** changes no file on Windows: Windows has no one shell start file, and a terminal is chosen from the environment when Claude Code starts. `/iui setup` shows the variables to set instead.
+
+### Pictures on Windows
+
+Stock Windows Terminal has no kitty graphics ([microsoft/terminal#8389](https://github.com/microsoft/terminal/issues/8389), open since 2020; a pull request adds it, but it is not released). Pictures need a terminal that draws the kitty protocol with Unicode placeholders; [Orca](https://orca.dev) draws them since 1.4.x. There:
+
+```powershell
+$env:CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1
+$env:IUI_FORCE=1
+claude
+```
+
+`IUI_FORCE=1` is needed because Claude Code does not know that the terminal draws pictures by itself. Everywhere else on Windows the answers are the normal text, and `/iui details` says why.
+
+## Install Typst on Windows
+
+You need Typst 0.15 or later. Use one of these:
+
+- **winget:** `winget install --id Typst.Typst`, then open a new terminal (winget's link is in `%LOCALAPPDATA%\Microsoft\WinGet\Links`).
+- **scoop:** `scoop install typst` (its shim is in `~\.cargo\bin` or `~\scoop\shims`).
+- **Cargo** (Rust): `cargo install --locked typst-cli`. Typst goes into `%USERPROFILE%\.cargo\bin`.
+- **The release file:** download `typst-x86_64-pc-windows-msvc.zip` (or `typst-aarch64-pc-windows-msvc.zip` on ARM) from [the Typst releases](https://github.com/typst/typst/releases), and unzip `typst.exe` into `%LOCALAPPDATA%\cc-intelligent-ui\bin` (where the installer puts it) or any folder on your `PATH`.
+
+The install script does the last of these with the SHA-256 of the release file, and checks that `typst --version` runs.
 
 ## Install Typst on Linux
 

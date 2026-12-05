@@ -21,7 +21,7 @@ export function settingOf(value: unknown): ThemeSetting {
 // The OS appearance, and where it was read.
 export type HostMode = {
   mode: IuiTheme
-  source: 'terminal' | 'herdr' | 'iTerm2' | 'Ghostty' | 'cmux' | 'kitty' | 'Rio' | 'macOS' | 'GNOME' | 'desktop portal' | 'COLORFGBG' | 'IUI_MODE'
+  source: 'terminal' | 'herdr' | 'iTerm2' | 'Ghostty' | 'cmux' | 'kitty' | 'Rio' | 'macOS' | 'Windows' | 'GNOME' | 'desktop portal' | 'COLORFGBG' | 'IUI_MODE'
   detail?: string
 }
 

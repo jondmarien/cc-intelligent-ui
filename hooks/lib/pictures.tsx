@@ -19,11 +19,12 @@ import {
 } from './images'
 import { imagePathOf } from './markdown'
 import { drawPages, hashOf, linkRowsOf, linksFor, type ShownLink } from './draw'
-import { convertCall, logDebug, parseOd, pngSize } from './typst'
+import { convertCall, logDebug, parseOd, pngSize, pngSizeOf } from './typst'
 import { flipFile } from './flip'
 import { pagesOf, type Drawing } from './answer'
 import { HEADERS_SH, perlFor } from './host'
 import { frameFor, pictureColumns, shownFor, type Frame } from './frame'
+import { winClaudeTemps } from './win'
 import { delay, exists, ls, cat, stat, write, exec, sid, root, hide, redraw, show, uiResolve, nowMs } from './api'
 
 export type Picture = { file: string; stamp: string; bytes: number; width: number; height: number }
@@ -76,9 +77,17 @@ export async function pictureOf($: EngineInterface, file: string, at?: StatAt): 
   const stamp = `${st.mtimeMs}:${st.size}`
   let kept = pictures.get(file)
   if (kept?.stamp !== stamp) {
-    const head = await exec($, ['sh', '-c', HEADERS_SH, 'sh', file]).catch(() => null)
-    if (!head || head.exitCode !== 0) return null
-    kept = { stamp, size: pngSize(parseOd(head.stdout)[0] ?? []) }
+    // Windows has no od: the hook reads the PNG's first bytes.
+    let size: { width: number; height: number } | null
+    if (S.env?.win) {
+      size = await pngSizeOf($, file)
+      if (!size) return null
+    } else {
+      const head = await exec($, ['sh', '-c', HEADERS_SH, 'sh', file]).catch(() => null)
+      if (!head || head.exitCode !== 0) return null
+      size = pngSize(parseOd(head.stdout)[0] ?? [])
+    }
+    kept = { stamp, size }
     pictures.delete(file)
     pictures.set(file, kept)
     for (const old of pictures.keys()) {
@@ -161,7 +170,7 @@ function flippedOf($: EngineInterface, ready: Env, p: Picture, rows: number): Pr
       }
       const made = await stat($, out).catch(() => null)
       if (made?.kind === 'file' && made.size) return out
-      const ok = await flipFile($, { src: p.file, out, rows, isPage: false, perl: perlFor(ready.isMac) })
+      const ok = await flipFile($, { src: p.file, out, rows, isPage: false, perl: perlFor(ready.isMac), ...(ready.win ? { win: true } : {}) })
       if (ok) {
         flipFailed.delete(key)
         return out
@@ -609,6 +618,23 @@ export async function pasteDir($: EngineInterface, ready: Env): Promise<string> 
   const top = await root($).catch(() => ready.cwd)
   const named = await found(new Set([ready.cwd, top].map(dir => pasteDirOf(ready.claudeTmp, dir, id))))
   if (named) return named
+  // Windows: Claude Code's own folder name (`claude-<number>`) is not known,
+  // so each folder under the temp folder that starts with `claude-` is tried
+  // (claudeTmpWin gives the temp folder, and winPasteRoots its candidates).
+  const base = ready.claudeTmp.replace(/[\\/]claude$/, '')
+  const names = ready.win ? winClaudeTemps(await ls($, base).catch(() => [])) : []
+  const roots = ready.win ? names.map(name => `${base}/${name}`) : [ready.claudeTmp]
   const projects = (await ls($, ready.claudeTmp).catch(() => [])).filter(f => f.kind === 'dir')
-  return found(projects.map(f => `${ready.claudeTmp}/${f.name}/${id}/images`))
+  const candidates = ready.win
+    ? roots.flatMap(root => [ready.cwd, top].map(dir => pasteDirOf(root, dir, id)))
+    : projects.map(f => `${ready.claudeTmp}/${f.name}/${id}/images`)
+  const direct = await found(candidates)
+  if (direct) return direct
+  // A long cwd is cut in Claude Code's project folder name: any folder there.
+  for (const root of roots) {
+    const dirs = (await ls($, root).catch(() => [])).filter(f => f.kind === 'dir')
+    const hit = await found(dirs.map(f => `${root}/${f.name}/${id}/images`))
+    if (hit) return hit
+  }
+  return ''
 }

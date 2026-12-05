@@ -20,9 +20,15 @@ On macOS or Linux:
 curl -fsSL https://intelligentui.art/install.sh | bash
 ```
 
+On Windows (PowerShell 5.1 or later):
+
+```powershell
+irm https://intelligentui.art/install.ps1 | iex
+```
+
 It installs Typst if needed, installs the mod and turns on auto-update. Then restart Claude Code. Run it again to update. [What the script does](docs/install.md#the-install-script).
 
-**By hand:** install [Typst](https://typst.app) 0.15 (`brew install typst`), then in Claude Code type `/plugin install cc-intelligent-ui --marketplace razorback16/cc-intelligent-ui`, and turn on auto-update in `/plugin`. [Install guide](docs/install.md).
+**By hand:** install [Typst](https://typst.app) 0.15 (`brew install typst` on macOS, `winget install --id Typst.Typst` or `scoop install typst` on Windows), then in Claude Code type `/plugin install cc-intelligent-ui --marketplace razorback16/cc-intelligent-ui`, and turn on auto-update in `/plugin`. [Install guide](docs/install.md).
 
 Needs Claude Code 2.1.298 or later. Works best in fullscreen mode (`/tui fullscreen`).
 
@@ -34,12 +40,27 @@ Needs Claude Code 2.1.298 or later. Works best in fullscreen mode (`/tui fullscr
 | iTerm2 3.6+, herdr | Yes, after `/iui setup` (the install script does it) |
 | Rio 0.5.27+ | Yes, with `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` (not tested) |
 | ssh | Yes, from kitty or Ghostty |
+| [Orca](https://orca.dev) on Windows (kitty placeholders since 1.4.x) | Yes, with `IUI_FORCE=1` and `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` |
 | Warp, WezTerm | Not yet (waiting on [warp#16312](https://github.com/warpdotdev/warp/pull/16312), [wezterm#7924](https://github.com/wezterm/wezterm/pull/7924)) |
+| Windows Terminal | Not yet: no kitty graphics ([microsoft/terminal#8389](https://github.com/microsoft/terminal/issues/8389)), so answers are text |
 | tmux, screen, Terminal.app, Alacritty, VS Code, others | No: you see normal text |
+
+The answers are text everywhere else: pictures never replace the text; they are drawn over it. On Windows, stock Windows Terminal has no kitty graphics yet ([microsoft/terminal#8389](https://github.com/microsoft/terminal/issues/8389)), so use a kitty-capable terminal there, such as [Orca](https://orca.dev) (stablyai/orca, which draws kitty placeholders since 1.4.x), or you see the normal text. [Windows](#windows).
 
 `/iui details` tells you why pictures do or do not show. [All terminal details](docs/install.md#terminals).
 
 ![Claude explains why an API request is slow: a timing chart shows the DB query takes 310 of 450 ms, with Amdahl's law and a table of fixes, in a dark and a light terminal](outcomes/out/0-hero-2-latency.png)
+
+## Windows
+
+Windows 10 and 11 work natively (no WSL), with Claude Code installed for Windows and Typst from winget, scoop or the installer. On Windows the mod:
+
+- finds `typst.exe` (`where typst`, then `%LOCALAPPDATA%\cc-intelligent-ui\bin`, winget's links, scoop's shims, `~\.cargo\bin` and `%LOCALAPPDATA%\Programs\typst`);
+- stages each compile with Windows paths and no links (a copy of the template, the themes, the answer and its images under `%LOCALAPPDATA%\cc-intelligent-ui\cache`), so no Developer Mode and no MSYS `ln -s` are needed;
+- draws with Segoe UI and Consolas when the theme's macOS fonts are not there, and reads Windows Terminal's own font from its `settings.json`;
+- opens links and files with the Windows shell, follows the Windows light or dark setting, and keeps the answers as text where the terminal draws no pictures.
+
+Stock Windows Terminal has no kitty graphics yet ([microsoft/terminal#8389](https://github.com/microsoft/terminal/issues/8389)): for pictures there, use a kitty-capable terminal such as [Orca](https://orca.dev) and set `IUI_FORCE=1` and `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` before Claude Code starts. [Install on Windows](docs/install.md#windows).
 
 ## Features
 

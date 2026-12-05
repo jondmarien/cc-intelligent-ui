@@ -22,7 +22,10 @@ export const BASH_LOGIN = ['.bash_profile', '.bash_login', '.profile']
 // shell it does not know. iTerm2 (and herdr on macOS) starts login shells:
 // bash on macOS gets the first of BASH_LOGIN in `loginFiles` (those in HOME),
 // a new .bash_profile only when none is there. fish gets a file of its own in conf.d.
-export function shellRcOf(o: { shell: string; home: string; zdotdir?: string; xdgConfig?: string; isMac: boolean; loginFiles?: readonly string[] }): ShellRc | null {
+// Windows has no setup block (its terminals are named by IUI_FORCE and the
+// engine's variable, not by a start file): null.
+export function shellRcOf(o: { shell: string; home: string; zdotdir?: string; xdgConfig?: string; isMac: boolean; loginFiles?: readonly string[]; isWindows?: boolean }): ShellRc | null {
+  if (o.isWindows) return null
   const name = o.shell.split('/').pop() ?? ''
   if (name === 'zsh') return { path: `${o.zdotdir || o.home}/.zshrc`, kind: 'sh' }
   if (name === 'bash') return { path: `${o.home}/${o.isMac ? (BASH_LOGIN.find(f => o.loginFiles?.includes(f)) ?? BASH_LOGIN[0]) : '.bashrc'}`, kind: 'sh' }
@@ -80,6 +83,7 @@ async function shellRc($: EngineInterface): Promise<ShellRc | null> {
     xdgConfig: (await getenv($, 'XDG_CONFIG_HOME')) || undefined,
     isMac,
     loginFiles,
+    ...(S.hostOs === 'Windows' ? { isWindows: true } : {}),
   })
 }
 
@@ -96,12 +100,22 @@ export const SETUP_NOT_MAC = '/iui setup is for iTerm2 and herdr. iTerm2 runs on
   'On Linux, kitty and Ghostty show pictures with no setup. In herdr, run /iui setup in a herdr pane. ' +
   'For Rio, set CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1 before you start Claude Code. Run /iui details to see if this terminal shows pictures.'
 
+// What /iui setup says on Windows: its own env var (IUI_FORCE and
+// CLAUDE_CODE_FORCE_TERMINAL_IMAGES) and a kitty-capable terminal, not a
+// shell start file (Windows has no one shell file, and the terminal is chosen
+// at Claude Code's start from the environment).
+export const SETUP_WINDOWS = '/iui setup changes no file on Windows. ' +
+  'In a kitty-capable terminal (stock Windows Terminal has no kitty graphics yet: microsoft/terminal#8389), start Claude Code with ' +
+  'CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1 and IUI_FORCE=1 set in that terminal (PowerShell: $env:CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1; $env:IUI_FORCE=1; claude). ' +
+  'Run /iui details to see if this terminal shows pictures.'
+
 // The words for the terminal in use: herdr opens panes, iTerm2 tabs.
 export const setupWordsOf = (isHerdr: boolean) => (isHerdr ? { app: 'herdr', tab: 'pane' } : { app: 'iTerm2', tab: 'tab' })
 
 // Adds (or removes) the setup block. Returns what to tell the person. A
 // block of an older version (no herdr) is replaced.
 export async function runSetup($: EngineInterface, remove: boolean): Promise<string> {
+  if (S.hostOs === 'Windows') return SETUP_WINDOWS
   if (S.hostOs && S.hostOs !== 'Darwin' && !S.isHerdr) return SETUP_NOT_MAC
   const rc = await shellRc($)
   const { app, tab } = setupWordsOf(S.isHerdr)
