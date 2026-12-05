@@ -111,8 +111,12 @@ export function setUp($: EngineInterface): Promise<Env> {
     const made = await exec($, ['sh', '-c', CACHE_SH]).catch(() => null)
     const [made1 = '', uname = '', made3 = '', refused = ''] = (made?.stdout ?? '').split('\n')
     const info = await platform($).catch(() => null)
-    const hostOs = osOf({ uname }) || osOf({ platform: info?.platform })
-    const isWindows = isWindowsOs(hostOs)
+    const unameOs = osOf({ uname })
+    const engineOs = osOf({ platform: info?.platform })
+    // Windows when either says so (an MSYS uname, or the engine on a box with
+    // no sh); else `uname`, which names macOS and Linux.
+    const hostOs = isWindowsOs(unameOs) || isWindowsOs(engineOs) ? 'Windows' : unameOs
+    const isWindows = hostOs === 'Windows'
     let cache = made1.trim()
     let designs = made3.trim()
     let refusedCache = cache ? '' : refused.trim() ? `the cache folder ${refused.trim()} is a link, not a folder, or not yours` : 'the cache folder could not be made'
